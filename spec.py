@@ -14,36 +14,47 @@ class Spectr:
         else:
             self.norm_factor = 1.0
 
+    def _ensure_fft(self) -> np.ndarray:
+        if self.signal is None:
+            raise ValueError("Сигнал пуст!")
+        if not hasattr(self, "data"):
+            if self.use_hann:
+                windowed_signal = self.signal * self.window
+                self.data = np.fft.fft(windowed_signal, axis=0)
+            else:
+                self.data = np.fft.fft(self.signal, axis=0)
+        return self.data
+
     def spec(self) -> np.ndarray:
         if self.signal is None:
             raise ValueError("Сигнал пуст!")
-
         if self.use_hann:
             windowed_signal = self.signal * self.window
-            self.data = np.fft.fft(windowed_signal)
+            self.data = np.fft.fft(windowed_signal, axis=0)
         else:
-            self.data = np.fft.fft(self.signal)
-
+            self.data = np.fft.fft(self.signal, axis=0)
         return self.data
 
     def freqs(self) -> np.ndarray:
-        full_freqs = np.fft.fftfreq(len(self.signal), d=1/self.fs)
-        self._freqs = full_freqs[:self.n]
+        if not hasattr(self, "_freqs"):
+            full_freqs = np.fft.fftfreq(len(self.signal), d=1/self.fs)
+            self._freqs = full_freqs[:self.n]
         return self._freqs
 
     def amplspec(self) -> np.ndarray:
-        self.spec()
+        self._ensure_fft()
 
         self.amplitude = np.abs(self.data[:self.n]) / (len(self.signal) * self.norm_factor) * 2
         return self.amplitude
 
     def freqs_shifted(self) -> np.ndarray:
-        full_freqs = np.fft.fftfreq(len(self.signal), d=1/self.fs)
-        self._freqs_shifted = np.fft.fftshift(full_freqs)
+        if not hasattr(self, "_freqs_shifted"):
+            full_freqs = np.fft.fftfreq(len(self.signal), d=1/self.fs)
+            self._freqs_shifted = np.fft.fftshift(full_freqs)
         return self._freqs_shifted
 
     def amplspec_shifted(self) -> np.ndarray:
-        self.spec()
+        self._ensure_fft()
 
         full_amplitude = (
             np.abs(self.data) /
@@ -54,7 +65,7 @@ class Spectr:
         return self.amplitude
 
     def phasespec_shifted(self) -> np.ndarray:
-        self.spec()
+        self._ensure_fft()
 
         amplitude = np.abs(self.data) / (len(self.signal) * self.norm_factor)
         full_phase = np.degrees(np.angle(self.data))
@@ -74,7 +85,9 @@ class Spectr:
             w = self.window if sig.ndim == 1 else self.window[:, None]
             sig = sig * w
 
-        self.data = np.fft.rfft(sig, axis=0)
+        if not hasattr(self, "_real_data"):
+            self._real_data = np.fft.rfft(sig, axis=0)
+        self.data = self._real_data
         return self.data
 
     def real_amplspec(self) -> np.ndarray:
@@ -97,5 +110,6 @@ class Spectr:
         return phase
 
     def real_freqs(self) -> np.ndarray:
-        self._freqs = np.fft.rfftfreq(len(self.signal), d=1/self.fs)[:self.n]
-        return self._freqs
+        if not hasattr(self, "_real_freqs"):
+            self._real_freqs = np.fft.rfftfreq(len(self.signal), d=1/self.fs)[:self.n]
+        return self._real_freqs

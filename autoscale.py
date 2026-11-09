@@ -60,17 +60,24 @@ def visible_y_range(ax) -> Limits | None:
         if x.size == 0 or x.size != y.size:
             continue
 
-        mask = (x >= x_lo) & (x <= x_hi) & np.isfinite(y)
-        if mask.any():
-            lo = min(lo, float(y[mask].min()))
-            hi = max(hi, float(y[mask].max()))
-
-        if x.size > 1 and x[0] < x[-1]:
+        if x.size > 1 and np.all(x[1:] >= x[:-1]):
+            left = int(np.searchsorted(x, x_lo, side="left"))
+            right = int(np.searchsorted(x, x_hi, side="right"))
+            visible_y = y[left:right]
+            visible_y = visible_y[np.isfinite(visible_y)]
+            if visible_y.size:
+                lo = min(lo, float(visible_y.min()))
+                hi = max(hi, float(visible_y.max()))
             for edge in (x_lo, x_hi):
                 if x[0] < edge < x[-1]:
                     y_edge = float(np.interp(edge, x, y))
                     if np.isfinite(y_edge):
                         lo, hi = min(lo, y_edge), max(hi, y_edge)
+        else:
+            mask = (x >= x_lo) & (x <= x_hi) & np.isfinite(y)
+            if mask.any():
+                lo = min(lo, float(y[mask].min()))
+                hi = max(hi, float(y[mask].max()))
 
     return (lo, hi) if np.isfinite(lo) and np.isfinite(hi) else None
 

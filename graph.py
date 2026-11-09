@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.signal import find_peaks
 from autoscale import (choose_freq_limit, choose_time_window,
-                       find_spectral_lines, follow_x, log_ylim)
+                       find_spectral_lines, follow_x, log_ylim, padded_limits)
 
 
 class Plot:
@@ -12,6 +12,7 @@ class Plot:
     PHASE_REL_THRESHOLD = 1e-2
     ANNOTATION_REL_THRESHOLD = 0.5
     MAX_ANNOTATIONS = 10
+    MAX_TIME_PLOT_POINTS = 4000
 
     def __init__(self, fs: float, signal: np.ndarray, amplsp: np.ndarray,
                  phasesp: np.ndarray, t: np.ndarray, freqs: np.ndarray,
@@ -48,17 +49,68 @@ class Plot:
             plt.close(fig)
         return fig
 
+    @staticmethod
+    def _minmax_indices(values: np.ndarray, start: int, stop: int,
+                        max_points: int) -> np.ndarray:
+        """Indices for a min/max envelope, retaining narrow peaks and dips."""
+        count = stop - start
+        if count <= max_points:
+            return np.arange(start, stop, dtype=np.intp)
+        buckets = max(1, max_points // 2)
+        edges = np.linspace(start, stop, buckets + 1, dtype=np.intp)
+        selected = [start]
+        for left, right in zip(edges[:-1], edges[1:]):
+            if right <= left:
+                continue
+            chunk = values[left:right]
+            valid = np.flatnonzero(np.isfinite(chunk))
+            if valid.size == 0:
+                continue
+            finite_chunk = chunk[valid]
+            i_min = left + int(valid[int(np.argmin(finite_chunk))])
+            i_max = left + int(valid[int(np.argmax(finite_chunk))])
+            selected.extend((min(i_min, i_max), max(i_min, i_max)))
+        selected.append(stop - 1)
+        return np.unique(np.asarray(selected, dtype=np.intp))
+
     def _plot_signal(self, ax) -> None:
-        ax.plot(self.t, self.signal, color="tab:blue", linewidth=1.0)
+        t = np.asarray(self.t)
+        signal = np.asarray(self.signal)
+        if t.ndim != 1 or signal.ndim != 1 or t.size != signal.size or t.size < 2:
+            ax.plot(self.t, self.signal, color="tab:blue", linewidth=1.0)
+            follow_x(ax, margin=0.08)
+        elif np.all(t[1:] >= t[:-1]):
+            # Keep the original arrays and regenerate the envelope on every
+            # zoom/pan, so detail is not lost when the user zooms in.
+            line, = ax.plot([], [], color="tab:blue", linewidth=1.0)
+            window = self.time_window or choose_time_window(t, signal)
+            ax.set_xlim(*window)
+
+            def update_visible(_changed_ax=None):
+                lo, hi = sorted(ax.get_xlim())
+                left = max(0, int(np.searchsorted(t, lo, side="left")) - 1)
+                right = min(t.size, int(np.searchsorted(t, hi, side="right")) + 1)
+                if right <= left:
+                    return
+                indices = self._minmax_indices(signal, left, right,
+                                               self.MAX_TIME_PLOT_POINTS)
+                line.set_data(t[indices], signal[indices])
+                visible = signal[left:right]
+                finite = visible[np.isfinite(visible)]
+                if finite.size:
+                    ax.set_ylim(*padded_limits(float(finite.min()),
+                                               float(finite.max()), margin=0.08))
+
+            update_visible()
+            ax.callbacks.connect("xlim_changed", update_visible)
+        else:
+            ax.plot(t, signal, color="tab:blue", linewidth=1.0)
+            follow_x(ax, margin=0.08)
+
         ax.set_title(f"Сигнал: {self.description}", fontsize=14)
         ax.set_xlabel("Время, с")
         ax.set_ylabel("Амплитуда, В")
         ax.grid(True)
-
-        window = self.time_window or choose_time_window(self.t, self.signal)
-
-        follow_x(ax, margin=0.08)
-        ax.set_xlim(*window)
 
     def _plot_amplitude(self, ax) -> None:
         freqs, amps = np.asarray(self.freqs), np.asarray(self.amplsp)
