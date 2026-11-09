@@ -27,23 +27,35 @@ class Spectr:
         return self.data
 
     def freqs(self) -> np.ndarray:
+
+        if self.signal is None:
+            raise ValueError("Сигнал пуст!")
+
         full_freqs = np.fft.fftfreq(len(self.signal), d=1/self.fs)
         self._freqs = full_freqs[:self.n]
         return self._freqs
 
     def amplspec(self) -> np.ndarray:
-        self.spec()
+
+        if not hasattr(self, "data"):
+            self.spec()
 
         self.amplitude = np.abs(self.data[:self.n]) / (len(self.signal) * self.norm_factor) * 2
         return self.amplitude
 
     def freqs_shifted(self) -> np.ndarray:
+
+        if self.signal is None:
+            raise ValueError("Сигнал пуст!")
+
         full_freqs = np.fft.fftfreq(len(self.signal), d=1/self.fs)
         self._freqs_shifted = np.fft.fftshift(full_freqs)
         return self._freqs_shifted
 
     def amplspec_shifted(self) -> np.ndarray:
-        self.spec()
+
+        if not hasattr(self, "data"):
+            self.spec()
 
         full_amplitude = (
             np.abs(self.data) /
@@ -54,7 +66,9 @@ class Spectr:
         return self.amplitude
 
     def phasespec_shifted(self) -> np.ndarray:
-        self.spec()
+
+        if not hasattr(self, "data"):
+            self.spec()
 
         amplitude = np.abs(self.data) / (len(self.signal) * self.norm_factor)
         full_phase = np.degrees(np.angle(self.data))
@@ -78,14 +92,20 @@ class Spectr:
         return self.data
 
     def real_amplspec(self) -> np.ndarray:
-        self.real_spec()
+
+        if not hasattr(self, "data"):
+            self.real_spec()
+
         amp = np.abs(self.data[:self.n]) / (len(self.signal) * self.norm_factor)
         amp[1:] *= 2
         self.amplitude = amp
         return amp
 
     def phase_real_spec(self) -> np.ndarray:
-        self.real_spec()
+
+        if not hasattr(self, "data"):
+            self.real_spec()
+
         spec = self.data[:self.n]
         amp = np.abs(spec)
         phase = np.degrees(np.angle(spec))
@@ -97,5 +117,9 @@ class Spectr:
         return phase
 
     def real_freqs(self) -> np.ndarray:
+
+        if self.signal is None:
+            raise ValueError("Сигнал пуст!")
+
         self._freqs = np.fft.rfftfreq(len(self.signal), d=1/self.fs)[:self.n]
         return self._freqs
