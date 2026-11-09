@@ -2,12 +2,7 @@ from .base import BaseSignal
 import numpy as np
 
 
-# ---------------------------------------------------------------------------
-# Цветные шумы (спектр мощности ~ 1/f^beta)
-# Единая нормировка: СКО (σ) сигнала = ampl
-# ---------------------------------------------------------------------------
 class _ColoredNoiseSignal(BaseSignal):
-    """Базовый класс: шум со спектром мощности 1/f^beta."""
     beta = 0.0
     label = "Noise"
 
@@ -75,7 +70,6 @@ class VioletNoiseSignal(_ColoredNoiseSignal):
 
 
 class CustomColorNoiseSignal(_ColoredNoiseSignal):
-    """Шум с произвольным показателем beta (спектр 1/f^beta)."""
 
     def __init__(self, ampl: float, beta: float, seed: int | None = None) -> None:
         super().__init__(ampl, seed)
@@ -85,11 +79,7 @@ class CustomColorNoiseSignal(_ColoredNoiseSignal):
         return f"1/f^{self.beta:g} Noise (σ={self.ampl})"
 
 
-# ---------------------------------------------------------------------------
-# Статистические шумы
-# ---------------------------------------------------------------------------
 class UniformNoiseSignal(BaseSignal):
-    """Равномерный шум. ampl — СКО (полуширина = ampl·√3)."""
 
     def __init__(self, ampl: float, seed: int | None = None) -> None:
         super().__init__(freq=0.0, ampl=ampl)
@@ -106,7 +96,6 @@ class UniformNoiseSignal(BaseSignal):
 
 
 class ImpulseNoiseSignal(BaseSignal):
-    """Импульсный шум («соль и перец»): выбросы ±ampl с вероятностью density."""
 
     def __init__(self, ampl: float, density: float = 0.01,
                  salt_ratio: float = 0.5, seed: int | None = None) -> None:
@@ -129,8 +118,6 @@ class ImpulseNoiseSignal(BaseSignal):
 
 
 class ShotNoiseSignal(BaseSignal):
-    """Дробовой шум (Пуассон). rate — среднее число событий на отсчёт;
-    чем меньше rate, тем сильнее относительный шум. СКО = ampl."""
 
     def __init__(self, ampl: float, rate: float = 10.0, seed: int | None = None) -> None:
         super().__init__(freq=0.0, ampl=ampl)
@@ -147,11 +134,7 @@ class ShotNoiseSignal(BaseSignal):
         return f"Shot Noise (λ={self.rate}, σ={self.ampl})"
 
 
-# ---------------------------------------------------------------------------
-# Наводки
-# ---------------------------------------------------------------------------
 class HumNoiseSignal(BaseSignal):
-    """Сетевая наводка: основная частота + гармоники (50 Гц в Европе)."""
 
     def __init__(self, freq: float = 50.0, ampl: float = 1.0,
                  harmonics: int = 3, phase: float = 0.0) -> None:
