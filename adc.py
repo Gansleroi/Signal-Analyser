@@ -196,20 +196,20 @@ if __name__ == '__main__':
     print(f"Макс. ошибка: {np.abs(err).max():.3f} В")
     print(f"ОСШ квантования: {snr:.1f} дБ")
 
-    bits_arr = np.arange(1, 25)
+    """bits_arr = np.arange(1, 25)
     snr_meas = []
     for b in bits_arr:
         dig, rest = adc_any_bit(signal, bits=b)
         err = signal.data - rest.data
         snr_meas.append(10 * np.log10(np.var(signal.data) / np.var(err)))
-
+    
     plt.plot(bits_arr, snr_meas, 'o-', label="Измеренное")
     plt.plot(bits_arr, 6.02 * bits_arr, '--', label="Теория: 6,02·N")
     plt.xlabel("Разрядность АЦП, бит")
     plt.ylabel("ОСШ, дБ")
     plt.legend()
     plt.grid(True)
-    plt.show()
+    plt.show()"""
 
     psd = PSD(fs=fs, sig=signal.data)
     psd.welch()
