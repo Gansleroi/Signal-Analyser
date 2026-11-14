@@ -28,7 +28,22 @@ class GaussianSignal(BaseSignal):
         return self.data
 
     def __str__(self):
-        return f"Gaussian (σ={self.sigma*1e3:.2f}мс)" 
+        return f"Gaussian (σ={self.sigma*1e3:.2f}мс)"
+
+
+class Rectangular_radio_pulse(BaseSignal):
+
+    def __init__(self, freq: float, ampl: float, phase: float = 0.0) -> None:
+        super().__init__(freq=freq, ampl=ampl, phase=phase)
+
+    def generate(self, t: np.ndarray) -> np.ndarray:
+        x = self.ampl * np.cos(2 * np.pi * self.freq * t + self.phase * np.pi / 180)
+        tu = t.max()
+        self.data = np.where(np.abs(t) <= tu / 2, x, 0)
+        return self.data
+
+    def __str__(self):
+        return "Rectangular radio pulse"
 
 '''
 class WhiteNoiseSignal(BaseSignal):

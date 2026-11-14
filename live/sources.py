@@ -195,6 +195,9 @@ def parse_signal_spec(spec: str):
     if name == "damped":
         need(2)
         return sg.DampedSineSignal(freq=p[0], ampl=ampl, damping=p[1])
+    if name == "rect":
+        need(1)
+        return sg.Rectangular_radio_pulse(freq=p[0], ampl=ampl, phase=0.0)
     if name in noises:
         return noises[name](ampl=ampl)
     raise ValueError(f"Неизвестный тип сигнала: '{name}'")
