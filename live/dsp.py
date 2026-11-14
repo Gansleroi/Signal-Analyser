@@ -5,6 +5,11 @@ from math import comb
 
 import numpy as np
 
+try:                                   # scipy.fft быстрее numpy.fft
+    from scipy.fft import rfft as _rfft
+except ImportError:                    # без scipy работает и на numpy
+    _rfft = np.fft.rfft
+
 
 class RingBuffer:
     """Кольцевой буфер: аудио-поток пишет, GUI читает последние n отсчётов."""
@@ -59,6 +64,7 @@ class LiveSpectrum:
         self.n = int(n)
         self.window = np.hanning(self.n)
         self.norm = self.n * self.window.mean()
+        self._w32 = self.window.astype(np.float32)
         self.freqs = np.fft.rfftfreq(self.n, 1.0 / self.fs)
         self.db = np.full(self.freqs.size, self.FLOOR_DB)
         self.peak = self.db.copy()
@@ -66,17 +72,40 @@ class LiveSpectrum:
     def reset_peak(self) -> None:
         self.peak = self.db.copy()
 
-    def process(self, block: np.ndarray) -> np.ndarray:
+    def process(self, block: np.ndarray, dt_scale: float = 1.0) -> np.ndarray:
         if block.size != self.n:
             raise ValueError(f"ожидался блок из {self.n} отсчётов, получено {block.size}")
-        amp = np.abs(np.fft.rfft(block * self.window)) / self.norm
+        amp = np.abs(_rfft(block.astype(np.float32, copy=False) * self._w32)) / self.norm
         amp[1:-1] *= 2.0                          # DC и Найквист не удваиваем
         db = np.maximum(20.0 * np.log10(amp + 1e-12), self.FLOOR_DB)
 
-        self.db = np.where(db > self.db, db,
-                           self.db + (db - self.db) * self.release)
-        self.peak = np.maximum(self.peak - self.peak_decay_db, db)
+        # release и спад пика заданы «на кадр при 60 fps»; dt_scale = 60/fps
+        rel = 1.0 - (1.0 - self.release) ** dt_scale
+        self.db = np.where(db > self.db, db, self.db + (db - self.db) * rel)
+        self.peak = np.maximum(self.peak - self.peak_decay_db * dt_scale, db)
         return self.db
+
+
+class LogBinner:
+    """Сжатие линейного спектра до `cols` точек на лог-оси (или линейной).
+
+    Там, где в столбец попадает несколько бинов БПФ, берётся максимум
+    (пики не теряются); где бинов меньше одного на столбец (низкие частоты),
+    значение интерполируется. Индексы считаются один раз, а не на каждый кадр.
+    """
+
+    def __init__(self, freqs: np.ndarray, f_min: float, f_max: float,
+                 cols: int, log: bool = True) -> None:
+        edges = (np.geomspace(f_min, f_max, cols + 1) if log
+                 else np.linspace(f_min, f_max, cols + 1))
+        self.freqs = freqs
+        self.x = np.sqrt(edges[:-1] * edges[1:]) if log else 0.5 * (edges[:-1] + edges[1:])
+        self.idx = np.searchsorted(freqs, edges).clip(0, freqs.size - 1)
+        self.multi = np.diff(self.idx) > 1
+
+    def __call__(self, y: np.ndarray) -> np.ndarray:
+        mx = np.maximum.reduceat(y, self.idx[:-1])
+        return np.where(self.multi, mx, np.interp(self.x, self.freqs, y))
 
 
 def peak_info(db: np.ndarray, freqs: np.ndarray, fmin: float = 20.0):

@@ -4,21 +4,23 @@ import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtWidgets
 
-from .dsp import LiveSpectrum, Quantizer, peak_info
+from .dsp import LiveSpectrum, LogBinner, Quantizer, peak_info
 from .engine import AudioEngine
 
 FFT_SIZES = [1024, 2048, 4096, 8192, 16384]
 BITS = [("выкл", 0), ("16", 16), ("12", 12), ("8", 8),
         ("6", 6), ("4", 4), ("3", 3), ("2", 2)]
 DB_MIN, DB_MAX = -120.0, 6.0
+CURVE_COLS = 1200                           # точек кривой (≈ ширина графика)
 WF_COLS, WF_ROWS, WF_EVERY = 600, 300, 2   # столбцов, строк истории, кадров на строку
 F_MIN = 20.0
 
 
 class SpectrumWindow(QtWidgets.QMainWindow):
     def __init__(self, engine: AudioEngine, quantizer: Quantizer,
-                 fft_size: int = 4096, fps: int = 60) -> None:
+                 fft_size: int = 4096, fps: int = 30) -> None:
         super().__init__()
+        self.fps = fps
         self.engine, self.quant = engine, quantizer
         self.fs = engine.source.fs
         self.spec = LiveSpectrum(self.fs, n=fft_size)
@@ -112,7 +114,7 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         self.plot.setLabel("bottom", "Частота, Гц")
         self.plot.showGrid(x=True, y=True, alpha=0.3)
         self.plot.setMouseEnabled(x=True, y=False)
-        self.curve = self.plot.plot(pen=pg.mkPen((0, 220, 255), width=2),
+        self.curve = self.plot.plot(pen=pg.mkPen((0, 220, 255), width=1),
                                     fillLevel=DB_MIN, brush=(0, 220, 255, 40))
         self.peak_curve = self.plot.plot(pen=pg.mkPen((255, 200, 0, 200), width=1))
         root.addWidget(self.plot, 3)
@@ -173,12 +175,23 @@ class SpectrumWindow(QtWidgets.QMainWindow):
             x0, x1 = 0.0, f_max
             self.wf_plot.getAxis("bottom").setTicks(None)
 
+        self._make_binners()
         self.wf = np.full((WF_ROWS, WF_COLS), DB_MIN, dtype=np.float32)
         self.wf_img.setImage(self.wf, autoLevels=False, levels=(DB_MIN, DB_MAX))
         self.wf_img.setRect(QtCore.QRectF(x0, 0.0, x1 - x0, float(WF_ROWS)))
         self.wf_plot.disableAutoRange()
         self.wf_plot.setXRange(x0, x1, padding=0)
         self.wf_plot.setYRange(0, WF_ROWS, padding=0)
+
+    def _make_binners(self) -> None:
+        """Индексы сжатия спектра; пересчитываются при смене БПФ или оси."""
+        f_max = self.fs / 2.0
+        lo = F_MIN if self.log_x else 0.0
+        fr = self.spec.freqs
+        self.bin_curve = LogBinner(fr, lo, f_max, CURVE_COLS, self.log_x)
+        self.bin_wf = LogBinner(fr, lo, f_max, WF_COLS, self.log_x)
+        # в log-режиме pyqtgraph сам берёт log10 от x, поэтому x отдаём в Гц
+        self.curve_x = self.bin_curve.x
 
     # ---- обработчики -------------------------------------------------------
     def _on_pause(self, on: bool) -> None:
@@ -190,6 +203,7 @@ class SpectrumWindow(QtWidgets.QMainWindow):
 
     def _on_fft(self) -> None:
         self.spec.set_size(self.cmb_fft.currentData())
+        self._make_binners()
 
     def _on_quant(self, *_args) -> None:
         self.quant.configure(bits=self.cmb_bits.currentData(),
@@ -215,18 +229,17 @@ class SpectrumWindow(QtWidgets.QMainWindow):
             return
 
         block = self.engine.ring.latest(self.spec.n)
-        db = self.spec.process(block.astype(np.float64))
-        f = self.spec.freqs[1:]                      # без 0 Гц: log10(0) нельзя
+        db = self.spec.process(block, dt_scale=60.0 / self.fps)
 
-        self.curve.setData(f, db[1:])
+        self.curve.setData(self.curve_x, self.bin_curve(db))
         if self.chk_peak.isChecked():
-            self.peak_curve.setData(f, self.spec.peak[1:])
+            self.peak_curve.setData(self.curve_x, self.bin_curve(self.spec.peak))
         else:
             self.peak_curve.setData([], [])
 
         self._frame += 1
         if self._frame % WF_EVERY == 0:
-            row = np.interp(self.wf_freqs, self.spec.freqs, db)
+            row = self.bin_wf(db)
             self.wf[:-1] = self.wf[1:]
             self.wf[-1] = row
             self.wf_img.setImage(self.wf, autoLevels=False, levels=(DB_MIN, DB_MAX))
@@ -254,9 +267,9 @@ def _mmss(sec: float) -> str:
     return f"{sec // 60}:{sec % 60:02d}"
 
 
-def run(source, fft_size: int = 4096, block: int = 1024, fps: int = 60,
+def run(source, fft_size: int = 4096, block: int = 1024, fps: int = 30,
         device=None) -> None:
-    pg.setConfigOptions(imageAxisOrder="row-major", antialias=False)
+    pg.setConfigOptions(imageAxisOrder="row-major", antialias=False)  # useOpenGL=True — по желанию, проверить
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     quant = Quantizer()
