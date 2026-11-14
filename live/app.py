@@ -4,7 +4,7 @@ import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtWidgets
 
-from .dsp import LiveSpectrum, LogBinner, Quantizer, peak_info
+from .dsp import LiveSpectrum, LogBinner, Quantizer, RowScheduler, peak_info
 from .engine import AudioEngine
 
 FFT_SIZES = [1024, 2048, 4096, 8192, 16384]
@@ -12,7 +12,10 @@ BITS = [("выкл", 0), ("16", 16), ("12", 12), ("8", 8),
         ("6", 6), ("4", 4), ("3", 3), ("2", 2)]
 DB_MIN, DB_MAX = -120.0, 6.0
 CURVE_COLS = 1200                           # точек кривой (≈ ширина графика)
-WF_COLS, WF_ROWS, WF_EVERY = 600, 300, 2   # столбцов, строк истории, кадров на строку
+WF_COLS = 600                               # столбцов водопада
+WF_ROWS_PER_SEC = 15                        # строк на секунду звука
+WF_SECONDS = 20                             # сколько секунд истории
+WF_ROWS = WF_ROWS_PER_SEC * WF_SECONDS
 F_MIN = 20.0
 
 
@@ -24,7 +27,8 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         self.engine, self.quant = engine, quantizer
         self.fs = engine.source.fs
         self.spec = LiveSpectrum(self.fs, n=fft_size)
-        self._frame = 0
+        self.wf_clock = RowScheduler(self.fs, WF_ROWS_PER_SEC)
+        self._wf_last = None
         self._seeking = False
 
         self.setWindowTitle(f"Live-анализатор спектра — {engine.source.name}")
@@ -176,6 +180,7 @@ class SpectrumWindow(QtWidgets.QMainWindow):
             self.wf_plot.getAxis("bottom").setTicks(None)
 
         self._make_binners()
+        self.wf_clock.reset(self.engine.audible_pos())
         self.wf = np.full((WF_ROWS, WF_COLS), DB_MIN, dtype=np.float32)
         self.wf_img.setImage(self.wf, autoLevels=False, levels=(DB_MIN, DB_MAX))
         self.wf_img.setRect(QtCore.QRectF(x0, 0.0, x1 - x0, float(WF_ROWS)))
@@ -196,6 +201,8 @@ class SpectrumWindow(QtWidgets.QMainWindow):
     # ---- обработчики -------------------------------------------------------
     def _on_pause(self, on: bool) -> None:
         self.engine.paused = bool(on)
+        self.engine.reset_sync()                     # после паузы старые тайминги устарели
+        self.wf_clock.reset(self.engine.audible_pos())
         self.btn_pause.setText("Продолжить" if on else "Пауза")
 
     def _on_volume(self, value: int) -> None:
@@ -221,14 +228,18 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         if getattr(src, "seekable", False) and not self._seeking:
             dur = max(src.duration, 1e-9)
             self.sld_seek.blockSignals(True)
-            self.sld_seek.setValue(int(src.position / dur * 1000))
+            self.sld_seek.setValue(int(((src.position - self.engine.lag_seconds()) % dur) / dur * 1000))
             self.sld_seek.blockSignals(False)
-            self.lbl_time.setText(f"{_mmss(src.position)} / {_mmss(src.duration)}")
+            shown = (src.position - self.engine.lag_seconds()) % dur   # что реально звучит
+            self.lbl_time.setText(f"{_mmss(shown)} / {_mmss(src.duration)}")
 
         if self.engine.paused:
             return
 
-        block = self.engine.ring.latest(self.spec.n)
+        audible = self.engine.audible_pos()            # что звучит сейчас, а не что только записано
+        block = self.engine.ring.window(audible, self.spec.n)
+        if block is None:
+            block = self.engine.ring.latest(self.spec.n)
         db = self.spec.process(block, dt_scale=60.0 / self.fps)
 
         self.curve.setData(self.curve_x, self.bin_curve(db))
@@ -237,11 +248,21 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         else:
             self.peak_curve.setData([], [])
 
-        self._frame += 1
-        if self._frame % WF_EVERY == 0:
-            row = self.bin_wf(db)
-            self.wf[:-1] = self.wf[1:]
-            self.wf[-1] = row
+        # Водопад: ровно WF_ROWS_PER_SEC строк на секунду звука (по отсчётам).
+        ring = self.engine.ring
+        ends = self.wf_clock.poll(audible, WF_ROWS)
+        if ends:
+            rows = np.full((len(ends), WF_COLS), DB_MIN, dtype=np.float32)
+            for i, end in enumerate(ends):
+                blk = ring.window(end, self.spec.n)
+                if blk is not None:
+                    self._wf_last = self.bin_wf(self.spec.analyze(blk))
+                    rows[i] = self._wf_last
+                elif self._wf_last is not None:   # звук затёрт (долгий подвис GUI):
+                    rows[i] = self._wf_last       # повторяем предыдущую строку, не рисуем чёрную
+            k = len(ends)
+            self.wf[:-k] = self.wf[k:]
+            self.wf[-k:] = rows
             self.wf_img.setImage(self.wf, autoLevels=False, levels=(DB_MIN, DB_MAX))
 
         pf, pl = peak_info(db, self.spec.freqs)

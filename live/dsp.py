@@ -18,14 +18,17 @@ class RingBuffer:
         self.size = int(size)
         self._buf = np.zeros(self.size, dtype=np.float32)
         self._pos = 0                    # куда пишем следующий отсчёт
+        self.total = 0                   # сколько отсчётов записано за всё время
         self._lock = threading.Lock()
 
     def write(self, x: np.ndarray) -> None:
         x = np.asarray(x, dtype=np.float32)
+        written = x.size
         if x.size >= self.size:
             x = x[-self.size:]
         n = x.size
         with self._lock:
+            self.total += written
             end = self._pos + n
             if end <= self.size:
                 self._buf[self._pos:end] = x
@@ -41,6 +44,40 @@ class RingBuffer:
         with self._lock:
             idx = np.arange(self._pos - n, self._pos)
             return np.take(self._buf, idx, mode="wrap")
+
+
+    def window(self, end: int, n: int):
+        """n отсчётов, заканчивающихся на абсолютной позиции `end`
+        (номер отсчёта с начала записи). None, если они уже затёрты
+        или ещё не записаны."""
+        n = int(n)
+        with self._lock:
+            if end > self.total or end - n < self.total - self.size:
+                return None
+            stop = self._pos - (self.total - end)
+            return np.take(self._buf, np.arange(stop - n, stop), mode="wrap")
+
+
+class RowScheduler:
+    """Моменты добавления строк водопада: ровно `rate` строк на секунду
+    звука, считая по числу записанных отсчётов (а не по тикам таймера).
+    Просадка fps не замедляет водопад: просто за тик набегает несколько строк.
+    """
+
+    def __init__(self, fs: float, rate: float, start: int = 0) -> None:
+        self.hop = float(fs) / float(rate)
+        self.reset(start)
+
+    def reset(self, total: int) -> None:
+        self._next = total + self.hop
+
+    def poll(self, total: int, max_rows: int) -> list:
+        """Абсолютные позиции концов окон для строк, набежавших к `total`."""
+        ends = []
+        while self._next <= total:
+            ends.append(int(self._next))
+            self._next += self.hop
+        return ends[-max_rows:]
 
 
 class LiveSpectrum:
@@ -72,12 +109,16 @@ class LiveSpectrum:
     def reset_peak(self) -> None:
         self.peak = self.db.copy()
 
-    def process(self, block: np.ndarray, dt_scale: float = 1.0) -> np.ndarray:
+    def analyze(self, block: np.ndarray) -> np.ndarray:
+        """Спектр блока в дБFS без сглаживания и без изменения состояния."""
         if block.size != self.n:
             raise ValueError(f"ожидался блок из {self.n} отсчётов, получено {block.size}")
         amp = np.abs(_rfft(block.astype(np.float32, copy=False) * self._w32)) / self.norm
         amp[1:-1] *= 2.0                          # DC и Найквист не удваиваем
-        db = np.maximum(20.0 * np.log10(amp + 1e-12), self.FLOOR_DB)
+        return np.maximum(20.0 * np.log10(amp + 1e-12), self.FLOOR_DB)
+
+    def process(self, block: np.ndarray, dt_scale: float = 1.0) -> np.ndarray:
+        db = self.analyze(block)
 
         # release и спад пика заданы «на кадр при 60 fps»; dt_scale = 60/fps
         rel = 1.0 - (1.0 - self.release) ** dt_scale
