@@ -1,0 +1,267 @@
+"""Окно live-анализатора на pyqtgraph: спектр, peak hold, водопад, управление."""
+
+import numpy as np
+import pyqtgraph as pg
+from pyqtgraph.Qt import QtCore, QtWidgets
+
+from .dsp import LiveSpectrum, Quantizer, peak_info
+from .engine import AudioEngine
+
+FFT_SIZES = [1024, 2048, 4096, 8192, 16384]
+BITS = [("выкл", 0), ("16", 16), ("12", 12), ("8", 8),
+        ("6", 6), ("4", 4), ("3", 3), ("2", 2)]
+DB_MIN, DB_MAX = -120.0, 6.0
+WF_COLS, WF_ROWS, WF_EVERY = 600, 300, 2   # столбцов, строк истории, кадров на строку
+F_MIN = 20.0
+
+
+class SpectrumWindow(QtWidgets.QMainWindow):
+    def __init__(self, engine: AudioEngine, quantizer: Quantizer,
+                 fft_size: int = 4096, fps: int = 60) -> None:
+        super().__init__()
+        self.engine, self.quant = engine, quantizer
+        self.fs = engine.source.fs
+        self.spec = LiveSpectrum(self.fs, n=fft_size)
+        self._frame = 0
+        self._seeking = False
+
+        self.setWindowTitle(f"Live-анализатор спектра — {engine.source.name}")
+        self.resize(1200, 800)
+        self._build_ui(fft_size)
+        self._rebuild()
+
+        self.timer = QtCore.QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start(max(1, int(1000 / fps)))
+
+    # ---- интерфейс -------------------------------------------------------
+    def _build_ui(self, fft_size: int) -> None:
+        central = QtWidgets.QWidget()
+        self.setCentralWidget(central)
+        root = QtWidgets.QVBoxLayout(central)
+
+        # --- ряд 1: воспроизведение и отображение
+        row1 = QtWidgets.QHBoxLayout()
+        self.btn_pause = QtWidgets.QPushButton("Пауза")
+        self.btn_pause.setCheckable(True)
+        self.btn_pause.toggled.connect(self._on_pause)
+        row1.addWidget(self.btn_pause)
+
+        row1.addWidget(QtWidgets.QLabel("Громкость"))
+        self.sld_vol = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
+        self.sld_vol.setRange(0, 100)
+        self.sld_vol.setValue(50)
+        self.sld_vol.setFixedWidth(130)
+        self.sld_vol.valueChanged.connect(self._on_volume)
+        row1.addWidget(self.sld_vol)
+        self._on_volume(50)
+
+        if self.engine.source.live:
+            self.chk_monitor = QtWidgets.QCheckBox("Слышать вход (в наушниках!)")
+            self.chk_monitor.toggled.connect(
+                lambda on: setattr(self.engine, "monitor", bool(on)))
+            row1.addWidget(self.chk_monitor)
+
+        row1.addWidget(QtWidgets.QLabel("БПФ"))
+        self.cmb_fft = QtWidgets.QComboBox()
+        for n in FFT_SIZES:
+            self.cmb_fft.addItem(str(n), n)
+        self.cmb_fft.setCurrentIndex(FFT_SIZES.index(fft_size) if fft_size in FFT_SIZES else 2)
+        self.cmb_fft.currentIndexChanged.connect(self._on_fft)
+        row1.addWidget(self.cmb_fft)
+
+        self.chk_log = QtWidgets.QCheckBox("Лог. частота")
+        self.chk_log.setChecked(True)
+        self.chk_log.toggled.connect(lambda _on: self._rebuild())
+        row1.addWidget(self.chk_log)
+
+        self.chk_peak = QtWidgets.QCheckBox("Peak hold")
+        self.chk_peak.setChecked(True)
+        row1.addWidget(self.chk_peak)
+        btn_reset = QtWidgets.QPushButton("Сброс пика")
+        btn_reset.clicked.connect(lambda: self.spec.reset_peak())
+        row1.addWidget(btn_reset)
+        row1.addStretch(1)
+        root.addLayout(row1)
+
+        # --- ряд 2: «АЦП»
+        row2 = QtWidgets.QHBoxLayout()
+        row2.addWidget(QtWidgets.QLabel("Разрядность АЦП, бит:"))
+        self.cmb_bits = QtWidgets.QComboBox()
+        for label, value in BITS:
+            self.cmb_bits.addItem(label, value)
+        self.cmb_bits.currentIndexChanged.connect(self._on_quant)
+        row2.addWidget(self.cmb_bits)
+
+        self.chk_dither = QtWidgets.QCheckBox("Дизеринг (TPDF)")
+        self.chk_dither.toggled.connect(self._on_quant)
+        row2.addWidget(self.chk_dither)
+
+        row2.addWidget(QtWidgets.QLabel("Шумоформирование, порядок:"))
+        self.cmb_order = QtWidgets.QComboBox()
+        for k in range(Quantizer.MAX_ORDER + 1):
+            self.cmb_order.addItem(str(k), k)
+        self.cmb_order.currentIndexChanged.connect(self._on_quant)
+        row2.addWidget(self.cmb_order)
+        row2.addStretch(1)
+        root.addLayout(row2)
+
+        # --- спектр
+        self.plot = pg.PlotWidget()
+        self.plot.setLabel("left", "Уровень, дБFS")
+        self.plot.setLabel("bottom", "Частота, Гц")
+        self.plot.showGrid(x=True, y=True, alpha=0.3)
+        self.plot.setMouseEnabled(x=True, y=False)
+        self.curve = self.plot.plot(pen=pg.mkPen((0, 220, 255), width=2),
+                                    fillLevel=DB_MIN, brush=(0, 220, 255, 40))
+        self.peak_curve = self.plot.plot(pen=pg.mkPen((255, 200, 0, 200), width=1))
+        root.addWidget(self.plot, 3)
+
+        # --- водопад
+        self.wf_plot = pg.PlotWidget()
+        self.wf_plot.setLabel("bottom", "Частота, Гц")
+        self.wf_plot.setMouseEnabled(x=False, y=False)
+        self.wf_plot.hideAxis("left")
+        self.wf_img = pg.ImageItem()
+        self.wf_plot.addItem(self.wf_img)
+        try:
+            lut = pg.colormap.get("inferno").getLookupTable(0.0, 1.0, 256)
+            self.wf_img.setLookupTable(lut)
+        except Exception:
+            pass                                    # останется серая шкала
+        root.addWidget(self.wf_plot, 2)
+
+        # --- перемотка (для файлов и генератора)
+        if getattr(self.engine.source, "seekable", False):
+            row3 = QtWidgets.QHBoxLayout()
+            self.lbl_time = QtWidgets.QLabel("0:00 / 0:00")
+            self.sld_seek = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
+            self.sld_seek.setRange(0, 1000)
+            self.sld_seek.sliderPressed.connect(lambda: setattr(self, "_seeking", True))
+            self.sld_seek.sliderReleased.connect(self._on_seek)
+            row3.addWidget(self.sld_seek, 1)
+            row3.addWidget(self.lbl_time)
+            root.addLayout(row3)
+
+        self.lbl_status = QtWidgets.QLabel("")
+        self.statusBar().addWidget(self.lbl_status)
+
+    # ---- перестроение при смене БПФ / оси ----------------------------------
+    def _rebuild(self) -> None:
+        f_max = self.fs / 2.0
+        self.log_x = self.chk_log.isChecked()
+
+        self.plot.setLogMode(x=self.log_x, y=False)
+        self.plot.disableAutoRange()
+        if self.log_x:
+            self.plot.setXRange(np.log10(F_MIN), np.log10(f_max), padding=0)
+        else:
+            self.plot.setXRange(0, f_max, padding=0)
+        self.plot.setYRange(DB_MIN, DB_MAX, padding=0)
+
+        # Водопад: столбцы равномерны по log10(f) (лог-режим) или по f.
+        if self.log_x:
+            self.wf_freqs = np.geomspace(F_MIN, f_max, WF_COLS)
+            x0, x1 = np.log10(F_MIN), np.log10(f_max)
+            ticks = [(np.log10(f), lab) for f, lab in
+                     [(50, "50"), (100, "100"), (200, "200"), (500, "500"),
+                      (1e3, "1k"), (2e3, "2k"), (5e3, "5k"), (1e4, "10k"),
+                      (2e4, "20k")] if F_MIN <= f <= f_max]
+            self.wf_plot.getAxis("bottom").setTicks([ticks])
+        else:
+            self.wf_freqs = np.linspace(0.0, f_max, WF_COLS)
+            x0, x1 = 0.0, f_max
+            self.wf_plot.getAxis("bottom").setTicks(None)
+
+        self.wf = np.full((WF_ROWS, WF_COLS), DB_MIN, dtype=np.float32)
+        self.wf_img.setImage(self.wf, autoLevels=False, levels=(DB_MIN, DB_MAX))
+        self.wf_img.setRect(QtCore.QRectF(x0, 0.0, x1 - x0, float(WF_ROWS)))
+        self.wf_plot.disableAutoRange()
+        self.wf_plot.setXRange(x0, x1, padding=0)
+        self.wf_plot.setYRange(0, WF_ROWS, padding=0)
+
+    # ---- обработчики -------------------------------------------------------
+    def _on_pause(self, on: bool) -> None:
+        self.engine.paused = bool(on)
+        self.btn_pause.setText("Продолжить" if on else "Пауза")
+
+    def _on_volume(self, value: int) -> None:
+        self.engine.volume = (value / 100.0) ** 2
+
+    def _on_fft(self) -> None:
+        self.spec.set_size(self.cmb_fft.currentData())
+
+    def _on_quant(self, *_args) -> None:
+        self.quant.configure(bits=self.cmb_bits.currentData(),
+                             dither=self.chk_dither.isChecked(),
+                             order=self.cmb_order.currentData())
+
+    def _on_seek(self) -> None:
+        src = self.engine.source
+        src.seek(self.sld_seek.value() / 1000.0 * src.duration)
+        self._seeking = False
+
+    # ---- главный цикл отрисовки ---------------------------------------------
+    def _tick(self) -> None:
+        src = self.engine.source
+        if getattr(src, "seekable", False) and not self._seeking:
+            dur = max(src.duration, 1e-9)
+            self.sld_seek.blockSignals(True)
+            self.sld_seek.setValue(int(src.position / dur * 1000))
+            self.sld_seek.blockSignals(False)
+            self.lbl_time.setText(f"{_mmss(src.position)} / {_mmss(src.duration)}")
+
+        if self.engine.paused:
+            return
+
+        block = self.engine.ring.latest(self.spec.n)
+        db = self.spec.process(block.astype(np.float64))
+        f = self.spec.freqs[1:]                      # без 0 Гц: log10(0) нельзя
+
+        self.curve.setData(f, db[1:])
+        if self.chk_peak.isChecked():
+            self.peak_curve.setData(f, self.spec.peak[1:])
+        else:
+            self.peak_curve.setData([], [])
+
+        self._frame += 1
+        if self._frame % WF_EVERY == 0:
+            row = np.interp(self.wf_freqs, self.spec.freqs, db)
+            self.wf[:-1] = self.wf[1:]
+            self.wf[-1] = row
+            self.wf_img.setImage(self.wf, autoLevels=False, levels=(DB_MIN, DB_MAX))
+
+        pf, pl = peak_info(db, self.spec.freqs)
+        rms = 20.0 * np.log10(np.sqrt(np.mean(block.astype(np.float64) ** 2)) + 1e-12)
+        bits = self.quant.bits
+        text = (f"Пик: {pf:.1f} Гц, {pl:.1f} дБFS   RMS: {rms:.1f} дБFS   "
+                f"Δf = {self.fs / self.spec.n:.2f} Гц   "
+                f"АЦП: {'выкл' if not bits else f'{bits} бит'}")
+        if self.engine.xruns:
+            text += f"   сбоев буфера: {self.engine.xruns}"
+        if self.engine.error is not None:
+            text += f"   ОШИБКА: {self.engine.error}"
+        self.lbl_status.setText(text)
+
+    def closeEvent(self, event) -> None:
+        self.timer.stop()
+        self.engine.stop()
+        super().closeEvent(event)
+
+
+def _mmss(sec: float) -> str:
+    sec = int(sec)
+    return f"{sec // 60}:{sec % 60:02d}"
+
+
+def run(source, fft_size: int = 4096, block: int = 1024, fps: int = 60,
+        device=None) -> None:
+    pg.setConfigOptions(imageAxisOrder="row-major", antialias=False)
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    quant = Quantizer()
+    engine = AudioEngine(source, quant, block=block, device=device)
+    win = SpectrumWindow(engine, quant, fft_size=fft_size, fps=fps)
+    win.show()
+    engine.start()
+    (app.exec if hasattr(app, "exec") else app.exec_)()
