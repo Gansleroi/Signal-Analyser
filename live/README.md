@@ -1,10 +1,11 @@
 # Live-режим: спектр в реальном времени + звук
 
-Отдельная точка входа, не затрагивает консольное меню (`main.py`).
+Отдельная live-версия проекта. Она не затрагивает консольное меню (`main.py`)
+и запускается из корня репозитория через `live_main.py` или `python -m live`.
 
 ## Установка
 ```bash
-pip install -r requirements.txt     # + pyqtgraph, PyQt6, sounddevice
+pip install -r requirements.txt
 ```
 На Linux для `sounddevice` нужен PortAudio: `sudo apt install libportaudio2`.
 
@@ -14,9 +15,12 @@ python live_main.py gen sine:440                            # чистый си�
 python live_main.py gen sine:1000 sine:5000@0.1 pink@0.02  # сумма сигналов
 python live_main.py gen am:1000:50:0.8@0.5                  # АМ: несущая:мод:индекс@амплитуда
 python live_main.py gen chirp:100:12000                     # ЛЧМ (повторяющаяся развёртка)
-python live_main.py file import/Dorogy.flac --start 10
+python live_main.py file path/to/audio.flac --start 10
 python live_main.py mic                                     # вход звуковой карты
 python live_main.py gen --help
+
+# То же самое через пакетный entry point
+python -m live gen sine:440
 ```
 Типы для `gen`: `sine square triangle saw am pm chirp damped white pink brown blue violet`
 (`имя:параметры@амплитуда`, подробности — `parse_signal_spec` в `live/sources.py`).

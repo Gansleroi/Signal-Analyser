@@ -1,7 +1,18 @@
-numpy
-scipy
-matplotlib
-soundfile
-sounddevice
-pyqtgraph
-PyQt6
+# Core numerical analysis and plots
+numpy>=1.24
+scipy>=1.10
+matplotlib>=3.7
+EMD-signal>=1.6
+
+# Audio input/output and live mode
+soundfile>=0.12
+sounddevice>=0.4
+pyqtgraph>=0.13
+PyQt6>=6.5
+numba>=0.59
+
+# Test runner
+pytest>=7.0
+
+# Build backend for `pip install -e .`
+setuptools>=68

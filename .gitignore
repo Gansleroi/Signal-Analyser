@@ -1,32 +1,57 @@
+# Virtual environments
 .venv/
 venv/
 env/
 pyenv/
 myenv/
 
+# Python caches and tooling
 __pycache__/
 *.py[cod]
 *$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
 
+# Build and packaging artifacts
+build/
+dist/
+*.egg-info/
+pip-wheel-metadata/
+
+# Generated signal data and media
 plots/
 audio/
+signals/plots/
+import/
+*.wav
 *.waw
+*.flac
+*.mp3
+*.csv
+*.npy
+*.npz
+
+# Generated images, except the documented examples
 *.png
 *.jpg
-*.csv
-import/
+*.jpeg
+*.svg
+!images/
+!images/*.png
 
+# Editors and OS files
 .vscode/
 .idea/
 *.sublime-project
 *.sublime-workspace
-
 .DS_Store
 Thumbs.db
 
-!images/
-!images/*.png
-
+# Local configuration and logs
+.env
+.env.*
 *.log
-
-

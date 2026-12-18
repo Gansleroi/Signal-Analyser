@@ -11,6 +11,44 @@ except ImportError:                    # без scipy работает и на n
     _rfft = np.fft.rfft
 
 
+try:                                   # необязательно: ускоряет шумоформирование
+    from numba import njit
+    HAVE_NUMBA = True
+except ImportError:
+    njit = None
+    HAVE_NUMBA = False
+
+
+def _shape_kernel(xs, err, coef, vmin, step, levels):
+    """Ядро шумоформирования: тот же алгоритм, что в Quantizer.process,
+    но на массивах, чтобы numba мог его скомпилировать. err меняется на месте."""
+    out = np.empty(xs.size)
+    order = coef.size
+    for n in range(xs.size):
+        v = xs[n]
+        for k in range(order):
+            v += coef[k] * err[k]
+        c = int((v - vmin) / step)
+        if c < 0:
+            c = 0
+        elif c > levels - 1:
+            c = levels - 1
+        q = vmin + (c + 0.5) * step
+        e = q - v
+        if e > step:
+            e = step
+        elif e < -step:
+            e = -step
+        for k in range(order - 1, 0, -1):
+            err[k] = err[k - 1]
+        err[0] = e
+        out[n] = q
+    return out
+
+
+_shape_fast = njit(cache=True)(_shape_kernel) if HAVE_NUMBA else None
+
+
 class RingBuffer:
     """Кольцевой буфер: аудио-поток пишет, GUI читает последние n отсчётов."""
 
@@ -176,6 +214,7 @@ class Quantizer:
     """
 
     MAX_ORDER = 3
+    use_numba = HAVE_NUMBA          # можно выключить для сравнения: Quantizer.use_numba = False
 
     def __init__(self, bits: int = 0, dither: bool = False, order: int = 0,
                  v_min: float = -1.0, v_max: float = 1.0,
@@ -188,6 +227,8 @@ class Quantizer:
         self.order = 0
         self._err = []
         self.configure(bits, dither, order)
+        if self.use_numba:                    # компиляция сейчас, а не посреди воспроизведения
+            _shape_fast(np.zeros(2), np.zeros(1), np.array([-1.0]), -1.0, 0.1, 16)
 
     def configure(self, bits: int | None = None, dither: bool | None = None,
                   order: int | None = None) -> None:
@@ -223,6 +264,12 @@ class Quantizer:
                 return (vmin + (codes + 0.5) * step).astype(np.float32)
 
             coef = [(-1) ** k * comb(order, k) for k in range(1, order + 1)]
+            if self.use_numba:
+                err_arr = np.array(self._err, dtype=np.float64)
+                out = _shape_fast(xs, err_arr, np.array(coef, dtype=np.float64),
+                                  vmin, step, levels)
+                self._err = err_arr.tolist()
+                return out.astype(np.float32)
             err = self._err
             out = np.empty(xs.size, dtype=np.float64)
             for n, v0 in enumerate(xs.tolist()):

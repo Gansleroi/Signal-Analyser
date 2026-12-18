@@ -2,7 +2,7 @@
 
   python live_main.py gen sine:440 am:1000:50:0.8@0.5 pink@0.05
   python live_main.py gen chirp:100:12000
-  python live_main.py file import/Dorogy.flac --start 10
+  python live_main.py file path/to/audio.flac --start 10
   python live_main.py mic
 
 Типы сигналов для gen: см. live/sources.py -> parse_signal_spec.

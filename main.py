@@ -1,12 +1,14 @@
-from cli import Cli
-from cli import get_choice
+"""Interactive entry point for the signal analyser."""
+from signal_analyser.cli import Cli, get_choice
 
-if __name__ == "__main__":
 
+def main() -> int:
     while True:
         Cli()
-
-        ans = get_choice("Начать заново?[y / n]\n", ['y', 'n'])
-        if ans == 'n':
+        if get_choice("Начать заново? [y / n]\n", ["y", "n"]) == "n":
             print("До свидания!")
-            break
+            return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
