@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "signal-analyser"
+version = "2.0.0"
+description = "Signal generation, spectral analysis, filtering, and live audio visualization"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "matplotlib>=3.7",
+    "EMD-signal>=1.6",
+    "soundfile>=0.12",
+    "sounddevice>=0.4",
+    "pyqtgraph>=0.13",
+    "PyQt6>=6.5",
+    "numba>=0.59",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7.0"]
+
+[project.scripts]
+signal-analyser = "main:main"
+signal-analyser-live = "live_main:main"
+
+[tool.setuptools]
+py-modules = ["main", "live_main"]
+
+[tool.setuptools.packages.find]
+include = ["signal_analyser*", "signals*", "live*"]
