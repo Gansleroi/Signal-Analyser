@@ -16,9 +16,9 @@ class AudioExporter:
         fade_len = int(fs * 0.05)
         if fade_len > 0 and N > 2 * fade_len:
             fade_in = np.linspace(0, 1, fade_len)
-            normalized_signal[:fade_len] *= fade_in
+            normalized_signal[:fade_len] *= fade_in.reshape((-1,) + (1,) * (signal.ndim - 1))
             fade_out = np.linspace(1, 0, fade_len)
-            normalized_signal[-fade_len:] *= fade_out
+            normalized_signal[-fade_len:] *= fade_out.reshape((-1,) + (1,) * (signal.ndim - 1))
         audio_data = np.int16(normalized_signal * 32767)
 
         folder_name = "audio"

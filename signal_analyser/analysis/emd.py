@@ -1,3 +1,4 @@
+from signals.base import SampledSignal
 import numpy as np
 import matplotlib.pyplot as plt
 import os
@@ -8,7 +9,7 @@ from signal_analyser.processing.autoscale import choose_freq_limit, choose_time_
 
 
 class EMDAnalyzer:
-    def __init__(self, signal_obj: object) -> None:
+    def __init__(self, signal_obj: SampledSignal) -> None:
         self.t = np.asarray(signal_obj.t)
         self.signal = np.asarray(signal_obj.data)
         self.imfs = None
@@ -114,8 +115,9 @@ class EMDAnalyzer:
             x = np.asarray(imf, dtype=float)
             x = x - np.mean(x)
             sp = np.abs(np.fft.rfft(x * window, n=n_fft))
-            if len(sp) > 0:
-                sp[0] = 0.0
+            sp /= window.sum()
+            sp[1:-1] *= 2  # n_fft is always even
+            sp[0] = 0.0
             spectra.append(sp)
 
         if max_frequency is not None:

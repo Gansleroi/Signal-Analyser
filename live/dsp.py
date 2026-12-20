@@ -136,6 +136,8 @@ class LiveSpectrum:
         self.set_size(n)
 
     def set_size(self, n: int) -> None:
+        if int(n) < 3:
+            raise ValueError("Для окна Ханна нужно хотя бы три отсчёта")
         self.n = int(n)
         self.window = np.hanning(self.n)
         self.norm = self.n * self.window.mean()
@@ -152,7 +154,7 @@ class LiveSpectrum:
         if block.size != self.n:
             raise ValueError(f"ожидался блок из {self.n} отсчётов, получено {block.size}")
         amp = np.abs(_rfft(block.astype(np.float32, copy=False) * self._w32)) / self.norm
-        amp[1:-1] *= 2.0                          # DC и Найквист не удваиваем
+        amp[1:None if self.n % 2 else -1] *= 2.0                          # DC и Найквист не удваиваем
         return np.maximum(20.0 * np.log10(amp + 1e-12), self.FLOOR_DB)
 
     def process(self, block: np.ndarray, dt_scale: float = 1.0) -> np.ndarray:

@@ -1,19 +1,18 @@
-import sys
-from pathlib import Path
 
-import matplotlib
-matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
-path = Path(__file__).resolve().parent.parent
-if str(path) not in sys.path:
-    sys.path.append(str(path))
-
-from autoscale import (choose_freq_limit, choose_time_window,
-                       find_spectral_lines, follow_x, log_ylim, nice_ceil,
-                       padded_limits, visible_y_range)
+from signal_analyser.processing.autoscale import (
+    choose_freq_limit,
+    choose_time_window,
+    find_spectral_lines,
+    follow_x,
+    log_ylim,
+    nice_ceil,
+    padded_limits,
+    visible_y_range,
+)
 
 FS = 44100
 
@@ -228,8 +227,8 @@ def test_follow_x_with_zoom_between_samples_keeps_line_visible():
 
 
 def _plot_for(x, t, hann=False, **kw):
-    from graph import Plot
-    from spec import Spectr
+    from signal_analyser.analysis.spectrum import Spectr
+    from signal_analyser.visualization.plots import Plot
 
     class Sig:
         pass
@@ -275,7 +274,7 @@ def test_plot_manual_override_wins(t):
 
 @pytest.mark.parametrize("phase_deg", [0, 30, 90, -45])
 def test_phase_spectrum_matches_initial_phase(t, phase_deg):
-    from spec import Spectr
+    from signal_analyser.analysis.spectrum import Spectr
     class Sig:
         pass
 

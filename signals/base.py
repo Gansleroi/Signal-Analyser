@@ -1,4 +1,6 @@
 import copy
+from typing import Protocol
+
 import numpy as np
 
 class BaseSignal:
@@ -28,3 +30,8 @@ class ImportSignal:
         self.data = data
         self.t = t
         self.fs = fs
+
+
+class SampledSignal(Protocol):
+    data: np.ndarray | None
+    t: np.ndarray | None

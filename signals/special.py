@@ -37,6 +37,7 @@ class Rectangular_radio_pulse(BaseSignal):
         super().__init__(freq=freq, ampl=ampl, phase=phase)
 
     def generate(self, t: np.ndarray) -> np.ndarray:
+        self.t = t
         x = self.ampl * np.cos(2 * np.pi * self.freq * t + self.phase * np.pi / 180)
         tu = t.max()
         self.data = np.where(np.abs(t) <= tu / 2, x, 0)

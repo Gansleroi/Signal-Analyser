@@ -2,6 +2,6 @@
 
 from .emd import EMDAnalyzer
 from .psd import PSD
-from .spectrum import Spectr
+from .spectrum import Spectr, Spectrum
 
-__all__ = ["EMDAnalyzer", "PSD", "Spectr"]
+__all__ = ["EMDAnalyzer", "PSD", "Spectr", "Spectrum"]

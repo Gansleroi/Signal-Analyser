@@ -1,6 +1,27 @@
-from .base import BaseSignal, ImportSignal
-from .basic import *
-from .modulations import *
-from .special import *
-from .noise_signals import *
-
+from .base import BaseSignal as BaseSignal
+from .base import ImportSignal as ImportSignal
+from .base import SampledSignal as SampledSignal
+from .basic import SawtoothSignal as SawtoothSignal
+from .basic import SineSignal as SineSignal
+from .basic import SquareSignal as SquareSignal
+from .basic import TriangleSignal as TriangleSignal
+from .modulations import AMSignal as AMSignal
+from .modulations import AMSignal_Square as AMSignal_Square
+from .modulations import AMSignal_Triangle as AMSignal_Triangle
+from .modulations import ChirpSignal as ChirpSignal
+from .modulations import FMSignal as FMSignal
+from .modulations import PMSignal as PMSignal
+from .noise_signals import BlueNoiseSignal as BlueNoiseSignal
+from .noise_signals import BrownianNoiseSignal as BrownianNoiseSignal
+from .noise_signals import CustomColorNoiseSignal as CustomColorNoiseSignal
+from .noise_signals import HumNoiseSignal as HumNoiseSignal
+from .noise_signals import ImpulseNoiseSignal as ImpulseNoiseSignal
+from .noise_signals import PerlinNoiseSignal as PerlinNoiseSignal
+from .noise_signals import PinkNoiseSignal as PinkNoiseSignal
+from .noise_signals import ShotNoiseSignal as ShotNoiseSignal
+from .noise_signals import UniformNoiseSignal as UniformNoiseSignal
+from .noise_signals import VioletNoiseSignal as VioletNoiseSignal
+from .noise_signals import WhiteNoiseSignal as WhiteNoiseSignal
+from .special import DampedSineSignal as DampedSineSignal
+from .special import GaussianSignal as GaussianSignal
+from .special import Rectangular_radio_pulse as Rectangular_radio_pulse

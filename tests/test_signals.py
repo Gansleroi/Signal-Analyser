@@ -1,12 +1,7 @@
+import numpy as np
 import pytest
-from pathlib import Path
-import sys
 
-path = Path(__file__).resolve().parent.parent
-if str(path) not in sys.path:
-    sys.path.append(str(path))
-
-from signals import *
+from signals import FMSignal, SawtoothSignal, SineSignal, SquareSignal, TriangleSignal
 
 Fs = 44100
 

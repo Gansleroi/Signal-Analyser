@@ -20,7 +20,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=7.0"]
+test = ["pytest>=7.0", "coverage>=7.10", "ruff>=0.9"]
 
 [project.scripts]
 signal-analyser = "main:main"
@@ -31,3 +31,15 @@ py-modules = ["main", "live_main"]
 
 [tool.setuptools.packages.find]
 include = ["signal_analyser*", "signals*", "live*"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.coverage.run]
+source = ["signal_analyser", "signals", "live", "main", "live_main"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

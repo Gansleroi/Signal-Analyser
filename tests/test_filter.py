@@ -1,15 +1,8 @@
-import pytest
-import matplotlib
-matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from pathlib import Path
-import sys
+import pytest
 
-path = Path(__file__).resolve().parent.parent
-if str(path) not in sys.path:
-    sys.path.append(str(path))
+from signal_analyser.processing.filters import FIRFilter, IIRFilter
 
-from filters import IIRFilter, FIRFilter
 
 @pytest.fixture
 def IIRFilter_param():

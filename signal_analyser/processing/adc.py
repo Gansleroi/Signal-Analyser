@@ -1,85 +1,68 @@
-﻿import numpy as np
 import copy
 from math import comb
 
+import numpy as np
 
-def adc_any_bit(signal_obj, bits: int, v_min: float = None, v_max: float = None):
-    analog_signal = np.asarray(signal_obj.data, dtype=float)
+from signals.base import SampledSignal
 
-    if v_min is None:
-        v_min = analog_signal.min()
-    if v_max is None:
-        v_max = analog_signal.max()
 
-    num_levels = 2 ** bits
-    step = (v_max - v_min) / num_levels
-
-    clipped = np.clip(analog_signal, v_min, v_max)
-
-    codes = np.minimum(((clipped - v_min) / step).astype(int), num_levels - 1)
-
-    restored_voltage = v_min + (codes + 0.5) * step
-
-    digital_signal = copy.deepcopy(signal_obj)
-    restored_signal = copy.deepcopy(signal_obj)
-    digital_signal.data = codes
-    restored_signal.data = restored_voltage
-
-    return digital_signal, restored_signal
-
-def adc_any_bit_ns(signal_obj, bits: int, v_min: float = None, v_max: float = None, order: int = 1):
+def _parameters(signal_obj, bits, v_min, v_max):
+    # float64 must represent the half-step at each code.
+    if isinstance(bits, bool) or not isinstance(bits, (int, np.integer)) or not 1 <= bits <= 52:
+        raise ValueError("Разрядность должна быть целым числом от 1 до 52")
     x = np.asarray(signal_obj.data, dtype=float)
-
-    if v_min is None:
-        v_min = x.min()
-    if v_max is None:
-        v_max = x.max()
-
-    num_levels = 2 ** bits
-    step = (v_max - v_min) / num_levels
-
-    # коэффициенты обратной связи: для order=3 -> [3, -3, 1]
-    coef = [(-1) ** (k + 1) * comb(order, k) for k in range(1, order + 1)]
-
-    codes = np.empty(len(x), dtype=np.int64)
-    restored_voltage = np.empty(len(x), dtype=float)
-    errs = [0.0] * order          # errs[0] = e[n-1], errs[1] = e[n-2], ...
-
-    for n in range(len(x)):
-        v = x[n]
-        for k in range(order):
-            v += coef[k] * errs[k]       # даёт -3e1 + 3e2 - e3 для order=3
-
-        c = int((min(max(v, v_min), v_max) - v_min) / step)
-        c = min(c, num_levels - 1)
-        q = v_min + (c + 0.5) * step
-
-        errs = [q - v] + errs[:-1]       # сдвиг истории ошибок
-
-        codes[n] = c
-        restored_voltage[n] = q
-
-    digital_signal = copy.deepcopy(signal_obj)
-    restored_signal = copy.deepcopy(signal_obj)
-    digital_signal.data = codes
-    restored_signal.data = restored_voltage
-    return digital_signal, restored_signal
+    if not x.size or x.ndim not in (1, 2) or not np.isfinite(x).all():
+        raise ValueError("Нужен непустой сигнал с конечными значениями")
+    automatic = v_min is None and v_max is None
+    low = float(x.min() if v_min is None else v_min)
+    high = float(x.max() if v_max is None else v_max)
+    levels = 1 << int(bits)
+    step = (high - low) / levels
+    if not np.isfinite(step) or step < 0 or (step == 0 and not (automatic and low == high)):
+        raise ValueError("Недопустимый диапазон АЦП")
+    return x, low, high, levels, step
 
 
-def dithering(bits: int, signal_obj: object, v_min: float = None, v_max: float = None, seed: int = 0):
-    x = np.asarray(signal_obj.data, dtype=float)
+def _with_data(signal_obj, data):
+    result = copy.deepcopy(signal_obj)
+    result.data = data
+    return result
 
-    if v_min is None:
-        v_min = x.min()
-    if v_max is None:
-        v_max = x.max()
-    step = (v_max - v_min) / 2 ** bits
 
+def adc_any_bit(signal_obj: SampledSignal, bits: int, v_min=None, v_max=None):
+    """Mid-rise ADC. A constant auto-ranged signal uses code zero."""
+    x, low, high, levels, step = _parameters(signal_obj, bits, v_min, v_max)
+    if step == 0:
+        codes = np.zeros_like(x, dtype=np.int64)
+    else:
+        codes = ((np.clip(x, low, high) - low) / step).astype(np.int64)
+        np.minimum(codes, levels - 1, out=codes)
+    return _with_data(signal_obj, codes), _with_data(signal_obj, low + (codes + 0.5) * step)
+
+
+def adc_any_bit_ns(signal_obj: SampledSignal, bits: int, v_min=None, v_max=None, order: int = 1):
+    if isinstance(order, bool) or not isinstance(order, (int, np.integer)) or order < 0:
+        raise ValueError("Порядок должен быть неотрицательным целым числом")
+    x, low, high, levels, step = _parameters(signal_obj, bits, v_min, v_max)
+    if not step or not order:
+        return adc_any_bit(signal_obj, bits, v_min, v_max)
+
+    coefficients = [(-1) ** k * comb(order, k) for k in range(1, order + 1)]
+    errors = [0.0] * order
+    codes = np.empty_like(x, dtype=np.int64)
+    restored = np.empty_like(x)
+    for n, sample in enumerate(x):
+        # Feedback for NTF = (1 - z^-1)^order, independently per channel.
+        value = sample + sum(c * e for c, e in zip(coefficients, errors))
+        code = ((np.clip(value, low, high) - low) / step).astype(np.int64)
+        codes[n] = np.minimum(code, levels - 1)
+        restored[n] = low + (codes[n] + 0.5) * step
+        errors = [np.clip(restored[n] - value, -step, step)] + errors[:-1]
+    return _with_data(signal_obj, codes), _with_data(signal_obj, restored)
+
+
+def dithering(bits: int, signal_obj: SampledSignal, v_min=None, v_max=None, seed: int = 0):
+    x, low, high, _, step = _parameters(signal_obj, bits, v_min, v_max)
     rng = np.random.default_rng(seed)
-    # TPDF: сумма двух равномерных шумов, форма совпадает с x
-    dither = (rng.uniform(-step / 2, step / 2, x.shape)
-              + rng.uniform(-step / 2, step / 2, x.shape))
-
-    sig_d = copy.deepcopy(signal_obj)
-    sig_d.data = x + dither
-    return sig_d, v_min, v_max
+    dither = rng.uniform(-step / 2, step / 2, x.shape) + rng.uniform(-step / 2, step / 2, x.shape)
+    return _with_data(signal_obj, x + dither), low, high

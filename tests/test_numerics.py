@@ -1,0 +1,185 @@
+import numpy as np
+import pytest
+
+from live.dsp import LiveSpectrum, Quantizer
+from signal_analyser import Spectr, Spectrum
+from signal_analyser.processing import adc_any_bit, adc_any_bit_ns, dithering
+from signals import ImportSignal
+
+
+def samples(data):
+    return ImportSignal(np.asarray(data), np.arange(len(data)), 1)
+
+
+@pytest.mark.parametrize("size", [1, 2, 7, 8, 63, 64])
+def test_one_sided_endpoints(size):
+    k = size // 2
+    data = np.cos(2 * np.pi * k * np.arange(size) / size)
+    spectrum = Spectr(samples(data), size)
+    np.testing.assert_array_equal(spectrum.real_freqs(), np.arange(k + 1))
+    expected = np.zeros(k + 1)
+    expected[-1] = 1
+    np.testing.assert_allclose(spectrum.amplspec(), expected, atol=1e-12)
+    np.testing.assert_allclose(spectrum.real_amplspec(), expected, atol=1e-12)
+    assert spectrum.phase_real_spec()[-1] == pytest.approx(0, abs=1e-10)
+    dc = Spectrum(samples(np.ones(size)), size)
+    assert dc.amplitude_spectrum()[0] == 1
+
+
+@pytest.mark.parametrize("hann", [True, False])
+@pytest.mark.parametrize("real_first", [True, False])
+def test_channel_order_and_cache(hann, real_first):
+    t = np.arange(64) / 64
+    data = np.column_stack([np.cos(8 * np.pi * t), 1e-8 * np.sin(16 * np.pi * t)])
+    sp = Spectrum(samples(data), 64, hann)
+    if real_first:
+        sp.real_spec()
+    window = np.hanning(64) if hann else np.ones(64)
+    expected = np.fft.fft(data * window[:, None], axis=0)
+    np.testing.assert_allclose(
+        sp.amplspec_shifted(), np.abs(np.fft.fftshift(expected, axes=0)) / window.sum()
+    )
+    np.testing.assert_allclose(sp.real_spec(), expected[:33], atol=1e-12)
+    np.testing.assert_allclose(sp.spec(), expected)
+    assert sp.phasespec_shifted()[40, 1] == pytest.approx(-90, abs=0.01)
+    assert sp.phase_real_spec()[8, 1] == pytest.approx(-90, abs=0.01)
+    assert sp.freqs_shifted().shape == (64,)
+
+
+@pytest.mark.parametrize("data,fs,hann", [([], 1, False), ([1], 0, False), ([1, 2], 1, True)])
+def test_bad_fft_input(data, fs, hann):
+    with pytest.raises(ValueError):
+        Spectrum(samples(data), fs, hann)
+
+
+def test_live_odd_size():
+    x = np.arange(9, dtype=float)
+    amplitude = Spectrum(samples(x), 9, True).real_amplspec()
+    db = LiveSpectrum(9, 9).analyze(x)
+    np.testing.assert_allclose(10 ** (db / 20), amplitude, atol=1e-6)
+
+
+@pytest.mark.parametrize("adc", [adc_any_bit, adc_any_bit_ns])
+def test_constant_auto_range(adc):
+    signal = samples(np.full(16, -0.3))
+    with np.errstate(all="raise"):
+        digital, restored = adc(signal, 8)
+    np.testing.assert_array_equal(digital.data, 0)
+    np.testing.assert_array_equal(restored.data, signal.data)
+
+
+@pytest.mark.parametrize("bits", [0, -1, 2.5, True, 53])
+@pytest.mark.parametrize("adc", [adc_any_bit, adc_any_bit_ns])
+def test_bad_resolution(adc, bits):
+    with pytest.raises(ValueError):
+        adc(samples([0, 1]), bits)
+
+
+@pytest.mark.parametrize("data,low,high", [([], 0, 1), ([np.nan], 0, 1), ([1], 1, 1), ([1], 1, 0)])
+def test_invalid_range(data, low, high):
+    with pytest.raises(ValueError):
+        adc_any_bit(samples(data), 8, low, high)
+
+
+def test_clipping_and_dither():
+    signal = samples([-2.0, -1.0, 0.0, 1.0, 2.0])
+    digital, restored = adc_any_bit(signal, 2, -1, 1)
+    np.testing.assert_array_equal(digital.data, [0, 0, 2, 3, 3])
+    np.testing.assert_array_equal(restored.data, [-0.75, -0.75, 0.25, 0.75, 0.75])
+    noisy, low, high = dithering(2, signal, seed=5)
+    assert (low, high) == (-2, 2)
+    assert 0 < np.max(abs(noisy.data - signal.data)) < 1
+    np.testing.assert_array_equal(noisy.data, dithering(2, signal, seed=5)[0].data)
+    with pytest.raises(ValueError):
+        adc_any_bit_ns(signal, 2, order=-1)
+
+
+@pytest.mark.parametrize("order", range(4))
+def test_offline_matches_streaming(order, monkeypatch):
+    monkeypatch.setattr(Quantizer, "use_numba", False)
+    x = np.linspace(-1.5, 1.5, 101)
+    data = np.column_stack([x, -x])
+    _, restored = adc_any_bit_ns(samples(data), 4, -1, 1, order)
+    for channel in range(2):
+        quant = Quantizer(bits=4, order=order)
+        expected = np.concatenate(
+            [quant.process(block) for block in np.array_split(data[:, channel], 3)]
+        )
+        np.testing.assert_allclose(restored.data[:, channel], expected)
+
+
+def test_emd_amplitude_and_grid(tmp_path, monkeypatch):
+    import matplotlib.pyplot as plt
+    from signal_analyser.analysis import EMDAnalyzer
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(plt, "show", lambda: None)
+    t = np.arange(256) / 256
+    x = 2 * np.sin(2 * np.pi * 32 * t)
+    analyzer = EMDAnalyzer(ImportSignal(x, t, 256))
+    with pytest.raises(ValueError):
+        analyzer.plot_imfs()
+    with pytest.raises(ValueError):
+        analyzer.plot_imf_spectra()
+    analyzer.imfs = np.array([x])
+    analyzer.plot_imf_spectra(max_frequency=100)
+    line = plt.gcf().axes[0].lines[0]
+    assert line.get_ydata().max() == pytest.approx(2, abs=1e-4)
+    plt.close("all")
+    analyzer.t[-1] += 0.01
+    with pytest.raises(ValueError):
+        analyzer.plot_imf_spectra()
+
+
+@pytest.mark.parametrize("kind", ["lowpass", "highpass", "bandpass", "bandstop"])
+@pytest.mark.parametrize("family", ["fir", "cheby1", "cheby2", "bessel"])
+def test_filters_process_channels_independently(kind, family):
+    from signal_analyser import FIRFilter, IIRFilter
+
+    params = dict(cut_off1=100, cut_off2=200, btype=kind, fs=1024)
+    if family == "fir":
+        filt = FIRFilter(n=32, beta=5, **params)
+    else:
+        filt = IIRFilter(
+            n=3,
+            ftype=family,
+            rp=1 if family == "cheby1" else None,
+            rs=40 if family == "cheby2" else None,
+            **params,
+        )
+    assert "100" in str(filt)
+    t = np.arange(512) / 1024
+    x = np.sin(2 * np.pi * t[:, None] * [40, 150])
+    y = filt.apply(samples(x)).data
+    for i in range(2):
+        np.testing.assert_allclose(y[:, i], filt.apply(samples(x[:, i])).data, atol=1e-10)
+
+
+def test_envelope_preserves_transients():
+    from signal_analyser.visualization.plots import Plot
+
+    values = np.zeros(10000)
+    values[1000:2000] = np.nan
+    values[4321:4323] = [-10, 20]
+    idx = Plot._minmax_indices(values, 0, len(values), 100)
+    assert len(idx) <= 102
+    assert {0, 4321, 4322, 9999}.issubset(idx)
+    assert np.all(np.diff(idx) > 0)
+
+
+def test_live_window_validation():
+    with pytest.raises(ValueError):
+        LiveSpectrum(44100, 2)
+    with pytest.raises(ValueError):
+        LiveSpectrum(44100, 128).analyze(np.ones(64))
+
+
+@pytest.mark.parametrize("spec", ["rect:300", "pm:400:20:1"])
+def test_live_special_sources(spec):
+    from live.sources import parse_signal_spec
+
+    signal = parse_signal_spec(spec)
+    t = np.arange(1024) / 4096
+    data = signal.generate(t)
+    np.testing.assert_array_equal(signal.t, t)
+    assert str(signal) and np.isfinite(data).all()

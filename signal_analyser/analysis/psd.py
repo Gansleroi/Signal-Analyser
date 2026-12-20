@@ -13,7 +13,7 @@ class PSD:
 
     def welch(self, show: bool = True, save: bool = True):
         nperseg = min(1024, len(self.sig))
-        f, pxx = signal.welch(self.sig, fs=self.fs, nperseg=nperseg)
+        f, pxx = signal.welch(self.sig, fs=self.fs, nperseg=nperseg, axis=0)
 
         fig, ax = plt.subplots(figsize=(10, 5), layout="constrained")
         ax.semilogy(f, pxx)

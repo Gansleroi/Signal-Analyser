@@ -1,3 +1,4 @@
+from signals.base import SampledSignal
 import copy
 from scipy import signal
 import numpy as np
@@ -61,10 +62,7 @@ class Filter:
         return fig
 
     def sos_or_b(self):
-        if self.ftype == None:
-            return True
-        else:
-            return False
+        return self.ftype is None
 
 
 class IIRFilter(Filter):
@@ -122,11 +120,11 @@ class IIRFilter(Filter):
         elif self.ftype == 'bessel':
             f_type = 'Бесселя'
 
-        if puls == None:
-            return f"БИХ фильтр "+ f_type + desc
+        if puls is None:
+            return "БИХ фильтр "+ f_type + desc
 
         else:
-            return f"БИХ фильтр " + f_type + desc + '\n' + puls
+            return "БИХ фильтр " + f_type + desc + '\n' + puls
     
     def design(self) -> None:
 
@@ -135,15 +133,17 @@ class IIRFilter(Filter):
             'ftype': self.ftype, 'output': 'sos', 'fs': self.fs
         }
 
-        if self.rp is not None: kwargs['rp'] = self.rp
-        if self.rs is not None: kwargs['rs'] = self.rs
+        if self.rp is not None:
+            kwargs['rp'] = self.rp
+        if self.rs is not None:
+            kwargs['rs'] = self.rs
             
         self.sos = signal.iirfilter(**kwargs)
 
-    def apply(self, signal_obj: object) -> object:
+    def apply(self, signal_obj: SampledSignal) -> SampledSignal:
         if self.sos is None:
             self.design()
-        filtered_data = signal.sosfiltfilt(self.sos, signal_obj.data)
+        filtered_data = signal.sosfiltfilt(self.sos, signal_obj.data, axis=0)
         new_signal = copy.deepcopy(signal_obj)
         new_signal.data = filtered_data
         return new_signal
@@ -197,13 +197,13 @@ class FIRFilter(Filter):
         )
 
 
-    def apply(self, signal_obj: object) -> object:
+    def apply(self, signal_obj: SampledSignal) -> SampledSignal:
         if self.b is None:
             self.design()
 
         a = 1.0
 
-        filtered_data = signal.filtfilt(self.b, a, signal_obj.data)
+        filtered_data = signal.filtfilt(self.b, a, signal_obj.data, axis=0)
 
         new_signal = copy.deepcopy(signal_obj)
         new_signal.data = filtered_data

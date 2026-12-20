@@ -25,6 +25,8 @@ class _LoopSource(Source):
     def __init__(self, data: np.ndarray, fs: int, loop: bool = True,
                  name: str = "") -> None:
         self._data = np.ascontiguousarray(data, dtype=np.float32)
+        if self._data.size == 0:
+            raise ValueError("Источник не содержит отсчётов")
         self.fs = int(fs)
         self.loop = loop
         self.name = name

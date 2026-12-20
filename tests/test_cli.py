@@ -1,0 +1,94 @@
+import runpy
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pytest
+
+from signal_analyser.cli.app import Cli, get_choice, get_float_positive, get_int_even
+
+
+def answers(monkeypatch, values):
+    responses = iter(map(str, values))
+    monkeypatch.setattr("builtins.input", lambda prompt: next(responses))
+
+
+@pytest.mark.parametrize("form", range(1, 24))
+def test_menu_generators(form, monkeypatch):
+    params = [form, 1]
+    if form in (1, 2, 3, 4, 5, 6, 7, 8, 13, 22, 23):
+        params += [64, 0]
+    params += {
+        5: [8, 0.5],
+        6: [128],
+        7: [8, 1],
+        8: [2],
+        9: [0.02],
+        13: [256, 1, 16],
+        16: [4],
+        21: [2],
+        22: [8, 0.5],
+        23: [8, 0.5],
+    }.get(form, [])
+    answers(monkeypatch, [1, 2048, 1, *params, "n", "n", "n", "n", "n"])
+    captured = []
+    monkeypatch.setattr(
+        Cli,
+        "_analyse_and_plot",
+        lambda self, signal_obj, description: captured.append(signal_obj.data),
+    )
+    Cli()
+    (data,) = captured
+    assert data.shape == (2048,)
+    assert np.isfinite(data).all()
+
+
+def test_input_retries(monkeypatch):
+    answers(monkeypatch, ["bad", "inf", "nan", -1, 2, "bad", 10, 3, 4, "?", " Y "])
+    assert get_float_positive("") == 2
+    assert get_int_even("", "", 1, 8) == 4
+    assert get_choice("", ["y", "n"]) == "y"
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        ["iir", "highpass", 3, 80, "ellip", 1, 40],
+        ["fir", "bandstop", 16, 50, 100, 6],
+    ],
+)
+def test_interactive_session(settings, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(plt, "show", lambda: None)
+    answers(
+        monkeypatch,
+        [
+            2,
+            1024,
+            1,
+            1,
+            1,
+            64,
+            0,
+            1,
+            0.2,
+            128,
+            0,
+            "y",
+            "y",
+            "y",
+            "y",
+            "y",
+            *settings,
+            "y",
+            "n",
+            "n",
+        ],
+    )
+    try:
+        with pytest.raises(SystemExit) as result:
+            runpy.run_module("signal_analyser", run_name="__main__")
+        assert result.value.code == 0
+        assert list(tmp_path.glob("audio/*.wav"))
+        assert list(tmp_path.glob("plots/psd*.png"))
+    finally:
+        plt.close("all")

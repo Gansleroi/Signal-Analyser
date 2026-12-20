@@ -1,11 +1,5 @@
-import sys
-from pathlib import Path
 
 import numpy as np
-
-path = Path(__file__).resolve().parent.parent
-if str(path) not in sys.path:
-    sys.path.append(str(path))
 
 from live.dsp import LiveSpectrum, Quantizer, RingBuffer, peak_info
 from live.sources import GeneratorSource, parse_signal_spec

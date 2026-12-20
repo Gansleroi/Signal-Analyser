@@ -1,13 +1,42 @@
 import sys
 
-from signals import *
 import numpy as np
 
+from signals import (
+    AMSignal,
+    AMSignal_Square,
+    AMSignal_Triangle,
+    BlueNoiseSignal,
+    BrownianNoiseSignal,
+    ChirpSignal,
+    CustomColorNoiseSignal,
+    DampedSineSignal,
+    FMSignal,
+    GaussianSignal,
+    HumNoiseSignal,
+    ImpulseNoiseSignal,
+    PerlinNoiseSignal,
+    PinkNoiseSignal,
+    PMSignal,
+    SawtoothSignal,
+    ShotNoiseSignal,
+    SineSignal,
+    SquareSignal,
+    TriangleSignal,
+    UniformNoiseSignal,
+    VioletNoiseSignal,
+    WhiteNoiseSignal,
+)
+from signals.base import SampledSignal
 
-def get_float(text: str):
+
+def get_float(text: str) -> float:
     while True:
         try:
-            return float(input(text))
+            value = float(input(text))
+            if np.isfinite(value):
+                return value
+            print("Введите конечное число.")
         except ValueError:
             print("Ошибка! Введите корректное числовое значение.\n")
 
@@ -106,6 +135,8 @@ class Cli:
             23: AMSignal_Triangle,
         }
 
+        while self.fs * self.ts < 3:
+            self.ts = get_float_positive("Нужно хотя бы три отсчёта. Введите длительность (с)\n")
         self.N = int(self.fs * self.ts)
         self.dt = 1 / self.fs
 
@@ -215,6 +246,7 @@ class Cli:
 
             elif form == 6:
                 freq_end = get_float_positive("Введите конечную частоту ЛЧМ (Гц):\n")
+                params["freq_start"] = params.pop("freq")
                 params["freq_end"] = freq_end
 
             elif form == 7:
@@ -229,7 +261,7 @@ class Cli:
             elif form == 8:
                 damp_index = get_float_positive("Введите коэффициент затухания.\n")
 
-                params["damp_index"] = damp_index
+                params["damping"] = damp_index
 
             elif form == 13:
                 freq_car = get_float_positive("Введите частоту несущей.\n")
@@ -268,17 +300,17 @@ class Cli:
         return combined_sig, combined_description
 
     def _analyse_and_plot(
-        self, signal_obj: object, description: str
+        self, signal_obj: SampledSignal, description: str
     ) -> None:  # Анализ спектра и построение графиков
+        from signal_analyser.analysis.spectrum import Spectrum
         from signal_analyser.visualization.plots import Plot
-        from signal_analyser.analysis.spectrum import Spectr
 
-        spec = Spectr(signal_obj=signal_obj, fs=self.fs, use_hann=self.use_hann)
-        spec_amplitude = spec.amplspec_shifted()
-        spec_phase = spec.phasespec_shifted()
+        spec = Spectrum(signal_obj=signal_obj, fs=self.fs, use_hann=self.use_hann)
+        spec_amplitude = spec.amplitude_spectrum_shifted()
+        spec_phase = spec.phase_spectrum_shifted()
         freqs = spec.freqs_shifted()
 
-        pl = Plot(
+        plotter = Plot(
             fs=self.fs,
             signal=signal_obj.data,
             amplsp=spec_amplitude,
@@ -288,10 +320,10 @@ class Cli:
             description=description,
         )
 
-        pl.plots()
+        plotter.plots()
 
     def _handle_filtering(
-        self, signal_obj: object, description: str
+        self, signal_obj: SampledSignal, description: str
     ) -> None:  # Проектирование и применение фильтра
         ans_filt = get_choice("Применить фильтрацию к сигналу? [y / n]\n", ["y", "n"])
         if ans_filt == "y":
@@ -308,28 +340,29 @@ class Cli:
 
             order = 0
 
-            if btype == "highpass" or btype == "bandstop" and ans_filter == "fir":
+            if ans_filter == "fir" and btype in ("highpass", "bandstop"):
                 order = get_int_even(
                     "Введите порядок фильтра\n",
                     "Для такого типа фильтра порядок должен быть чётным!",
-                    0,
+                    2,
                     100000,
                 )
 
-            elif btype == "lowpass" or btype == "bandpass" and ans_filter == "fir":
+            else:
                 order = get_int_range("Введите порядок фильтра\n", 1, 100000)
 
-            elif ans_filter == "iir":
-                order = get_int_range("Введите порядок фильтра\n", 1, 100000)
-
-            cut_off1 = get_float_range("Введите частоту среза (Гц)\n", 0.1, nyq - 0.1)
+            upper = nyq - (0.2 if btype in ("bandpass", "bandstop") else 0.1)
+            if upper < 0.1:
+                print("Частота дискретизации слишком мала для заданных границ фильтра.")
+                return
+            cut_off1 = get_float_range("Введите частоту среза (Гц)\n", 0.1, upper)
 
             cut_off2 = None
 
             if btype in ["bandpass", "bandstop"]:
                 cut_off2 = get_float_range(
                     f"Введите вторую частоту среза (Гц, > {cut_off1})\n",
-                    cut_off1 + 0.1,
+                    min(cut_off1 + 0.1, nyq - 0.1),
                     nyq - 0.1,
                 )
 
@@ -406,7 +439,7 @@ class Cli:
         del ans_filt
 
     def _apply_emd(
-        self, signal_obj: object, description: str
+        self, signal_obj: SampledSignal, description: str
     ) -> None:  # Применение ЭМД
         ans_emd = get_choice(
             "Применить Эмпирическую Модовую Декомпозицию (EMD)? [y / n]:\n", ["y", "n"]
@@ -419,7 +452,7 @@ class Cli:
             emd_analyzer.plot_imfs(description=description)
             emd_analyzer.plot_imf_spectra()
 
-    def _audio_export(self, signal_obj: object) -> object:  # Аудио экспорт
+    def _audio_export(self, signal_obj: SampledSignal) -> None:  # Аудио экспорт
         ans_audio = get_choice(
             "Сохранить сигнал в WAV для прослушивания? [y / n]:\n", ["y", "n"]
         )
@@ -433,7 +466,7 @@ class Cli:
 
             AudioExporter.save_to_wav(filename, signal_obj.data, self.fs)
 
-    def _plot_psd(self, signal_obj: object) -> object:
+    def _plot_psd(self, signal_obj: SampledSignal) -> None:
         ans_psd = get_choice("Построить СПМ сигнала? [y / n]\n", ["y", "n"])
         if ans_psd == "y":
             from signal_analyser.analysis.psd import PSD
