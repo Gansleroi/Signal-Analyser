@@ -52,10 +52,10 @@ def test_input_retries(monkeypatch):
 @pytest.mark.parametrize(
     "settings",
     [
-        ["iir", "highpass", 500, 3, 80, "ellip", 1, 40],
-        ["fir", "highpass", 3, 0, 100, 40, 100],
-        ["fir", "bandstop", 16, 50, 100, "kaiser", 6],
-        ["fir", "lowpass", 100000, 32, 90, "invalid", "Hann"],
+        ["iir", "highpass", 1, 500, 3, 80, "ellip", 1, 40],
+        ["fir", "highpass", 1, 3, 0, 100, 40, 100],
+        ["fir", "bandstop", 2, 16, 50, 100, "kaiser", 6],
+        ["fir", "lowpass", 2, 100000, 32, 90, "invalid", "Hann"],
     ],
 )
 def test_interactive_session(settings, tmp_path, monkeypatch):
@@ -104,7 +104,7 @@ def test_iir_retry_without_invalid_export(monkeypatch):
     cli.fs = 44100
     t = np.arange(132300) / cli.fs
     source = ImportSignal(np.sin(2 * np.pi * 440 * t), t, cli.fs)
-    answers(monkeypatch, ["y", "iir", "bandpass", 500, 6, 430, 450, "butter", 4, "n"])
+    answers(monkeypatch, ["y", "iir", "bandpass", 2, 500, 6, 430, 450, "butter", 4, "n"])
     design = signal.iirfilter
     orders = []
 

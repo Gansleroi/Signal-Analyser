@@ -338,10 +338,17 @@ class Cli:
                 ["lowpass", "highpass", "bandpass", "bandstop"],
             )
 
+            zero_phase = get_choice(
+                "Режим фильтрации [1 / 2]\n"
+                "1 — один проход с фазовым сдвигом\n"
+                "2 — два прохода без фазового сдвига\n", ["1", "2"]
+            ) == "2"
             band = btype in ("bandpass", "bandstop")
             if ans_filter == "fir":
                 # filtfilt requires more than 3 * (order + 1) samples.
-                max_order = min(100000, (len(signal_obj.data) - 1) // 3 - 1)
+                max_order = 100000
+                if zero_phase:
+                    max_order = min(max_order, (len(signal_obj.data) - 1) // 3 - 1)
                 if max_order < (2 if btype in ("highpass", "bandstop") else 1):
                     print("Сигнал слишком короткий для этого КИХ-фильтра.")
                     return
@@ -359,7 +366,7 @@ class Cli:
                 from signal_analyser.processing.filters import IIRFilter
 
                 length_limit = ((len(signal_obj.data) - 1) // 3 - 1) // (2 if band else 1)
-                max_order = min(IIRFilter.CLI_MAX_ORDER, length_limit)
+                max_order = min(IIRFilter.CLI_MAX_ORDER, length_limit) if zero_phase else IIRFilter.CLI_MAX_ORDER
                 if max_order < 1:
                     print("Сигнал слишком короткий для БИХ-фильтра.")
                     return
@@ -410,7 +417,7 @@ class Cli:
                     try:
                         filter = IIRFilter(
                             n=order, cut_off1=cut_off1, cut_off2=cut_off2, btype=btype,
-                            fs=self.fs, ftype=ftype, rp=rp, rs=rs,
+                            fs=self.fs, ftype=ftype, rp=rp, rs=rs, zero_phase=zero_phase,
                         )
                         filtered_sig = filter.apply(signal_obj)
                         break
@@ -441,9 +448,11 @@ class Cli:
                             print("Переходные полосы должны помещаться между 0 и fs/2.")
                             continue
                         attenuation = get_float_range(
-                            "Желаемое подавление после двух проходов (20–200 дБ)\n", 20, 200
+                            "Желаемое итоговое подавление (20–200 дБ)\n", 20, 200
                         )
-                        order, beta = FIRFilter.estimate_order(self.fs, width, attenuation, btype)
+                        order, beta = FIRFilter.estimate_order(
+                            self.fs, width, attenuation, btype, zero_phase=zero_phase
+                        )
                         if order <= max_order:
                             break
                         print(f"Расчётный порядок {order} превышает {max_order}. "
@@ -473,6 +482,7 @@ class Cli:
                     btype=btype,
                     fs=self.fs,
                     window=window,
+                    zero_phase=zero_phase,
                     beta=beta,
                 )
 
@@ -482,14 +492,15 @@ class Cli:
             if ans_filter == "fir" and order >= 2:
                 options.append("c")
                 print("Введите c для сравнения АЧХ всех окон.")
-            ans_plot = get_choice(f"Построить АЧХ и ФЧХ? [{', '.join(options)}]\n", options)
+            ans_plot = get_choice(f"Построить характеристики фильтра? [{', '.join(options)}]\n", options)
             if ans_plot != "n":
                 try:
                     filter.plot(compare=ans_plot == "c")
                 except (ValueError, ArithmeticError) as exc:
                     print(f"График фильтра не построен: {exc}")
 
-            self._analyse_and_plot(filtered_sig, (description + " После фильтра"))
+            mode = "два прохода" if zero_phase else "один проход"
+            self._analyse_and_plot(filtered_sig, f"{description} После фильтра ({mode})")
 
             self._audio_export(signal_obj=filtered_sig)
         del ans_filt

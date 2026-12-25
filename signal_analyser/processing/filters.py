@@ -23,7 +23,7 @@ class Filter:
         width = f2 - f1
         return max(0.0, f1 - 3 * width), min(nyq, f2 + 3 * width)
 
-    def response(self, zoom=True):
+    def _transfer(self, zoom=True):
         # The reverse pass contributes the complex conjugate of H.
         if self.sos_or_b():
             size = 1 << (max(4096, 8 * self.numtaps) - 1).bit_length()
@@ -44,22 +44,76 @@ class Filter:
             if zoom:
                 grid = np.union1d(grid, np.linspace(*self.view_range(), 2049))
             w, h = signal.sosfreqz(self.sos, worN=np.union1d(grid, self.Wn), fs=self.fs)
+        if not np.isfinite(h).all():
+            raise ValueError("Некорректная частотная характеристика.")
+        return w, h
+
+    def response(self, zoom=True):
+        w, h = self._transfer(zoom)
         with np.errstate(over="raise", invalid="raise"):
-            gain = np.abs(h) ** 2
+            gain = np.abs(h) ** (2 if self.zero_phase else 1)
         if not np.isfinite(gain).all():
             raise ValueError("Не удалось вычислить конечную АЧХ.")
         return w, gain
 
+    def _delay(self, w):
+        if self.sos_or_b():
+            return np.full_like(w, (self.numtaps - 1) / 2, dtype=float)
+        # Differentiate each section analytically, avoiding high-order polynomials.
+        z = np.exp(-2j * np.pi * w / self.fs)
+        delay = np.zeros_like(w, dtype=float)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            for section in self.sos:
+                for sign, (a, b, c) in zip((1, -1), section.reshape(2, 3)):
+                    delay += sign * ((b*z + 2*c*z*z) / (a + b*z + c*z*z)).real
+        return delay
+
+    def impulse_responses(self):
+        if self.sos_or_b():
+            impulse = self.b
+        else:
+            # Approximate the infinite tail down to a pole envelope of 1e-9.
+            radius = max(abs(np.roots(row[3:])).max() for row in self.sos)
+            count = int(np.clip(np.log(1e-9) / np.log(np.clip(radius, 1e-12, 1 - 1e-15)), 128, 131072))
+            unit = np.zeros(count)
+            unit[0] = 1
+            impulse = signal.sosfilt(self.sos, unit)
+        return impulse, signal.correlate(impulse, impulse, mode="full")
+
     def plot(self, show: bool = True, zoom: bool = True, compare: bool = False):
-        w, gain = self.response(zoom)
-        mag_db = 20 * np.log10(np.maximum(gain, 1e-10))
+        w, h = self._transfer(zoom)
+        gain = np.abs(h)
+        db = 20 * np.log10(np.maximum(gain, 1e-12))
+        valid = db > self.DB_FLOOR
+        # Do not propagate arbitrary phase across spectral nulls.
+        phase = np.full_like(w, np.nan)
+        edges = np.flatnonzero(np.diff(np.r_[False, valid, False]))
+        for left, right in edges.reshape(-1, 2):
+            phase[left:right] = np.unwrap(np.angle(h[left:right]))
+        delay = self._delay(w)
+        impulse, symmetric = self.impulse_responses()
+        fig, axes = plt.subplots(2, 2, figsize=(15, 9), layout="constrained")
+        mag, phi, gd, ir = axes.flat
+        phi.sharex(mag)
+        gd.sharex(mag)
+        for double, label, color in [(False, "Один проход", "tab:blue"),
+                                     (True, "Два прохода", "tab:orange")]:
+            selected = double == self.zero_phase
+            if selected:
+                label += " (выбран)"
+                if compare and self.sos_or_b():
+                    label += f" · {self.window}"
+            style = dict(label=label, color=color, lw=1.8 if selected else 1.1,
+                         ls="-" if selected else "--")
+            mag.plot(w, db * (2 if double else 1), **style)
+            for ax, values in ((phi, phase), (gd, delay)):
+                ax.plot(w, np.where(valid, 0.0 if double else values, np.nan), **style)
+            data = symmetric if double else impulse
+            offset = len(impulse) - 1 if double else 0
+            ir.plot(np.arange(len(data)) - offset, data, **style)
 
-        fig, (ax_mag, ax_phase) = plt.subplots(
-            2, 1, figsize=(12, 6), sharex=True, layout="constrained")
-
-        ax_mag.plot(w, mag_db, label=getattr(self, "window", self.ftype), linewidth=2)
         if compare and self.sos_or_b():
-            for window in self.WINDOWS:
+            for index, window in enumerate(self.WINDOWS):
                 if window == self.window:
                     continue
                 other = copy.copy(self)
@@ -67,31 +121,26 @@ class Filter:
                 other.design()
                 freq, amplitude = other.response(zoom)
                 label = f"kaiser (β={other.beta:g})" if window == "kaiser" else window
-                ax_mag.plot(freq, 20 * np.log10(np.maximum(amplitude, 1e-10)),
-                            label=label, alpha=0.75)
-            ax_mag.legend(ncol=3)
-        ax_mag.set_title('АЧХ')
-        ax_mag.set_ylabel('Амплитуда (дБ)')
-        ax_mag.grid(True)
+                mag.plot(freq, 20 * np.log10(np.maximum(amplitude, 1e-12)),
+                         label=label, alpha=0.75, color=f"C{index + 2}")
 
-        ax_phase.plot(w, np.zeros_like(w))
-        ax_phase.set_title('ФЧХ после двух проходов')
-        ax_phase.set_xlabel('Частота (Гц)')
-        ax_phase.set_ylabel('Фаза (радианы)')
-        ax_phase.grid(True)
-
-        fig.suptitle(self.__str__())
-
-        follow_x(ax_mag, margin=0.05, clip=(self.DB_FLOOR, None))
-        follow_x(ax_phase, margin=0.05)
-        ax_mag.set_xlim(*(self.view_range() if zoom else (0, self.fs / 2)))
+        for ax, title, unit in [(mag, "АЧХ", "Амплитуда, дБ"), (phi, "ФЧХ", "Фаза, рад"),
+                                (gd, "Групповая задержка", "Отсчёты"),
+                                (ir, "Импульсная характеристика", "Амплитуда")]:
+            ax.set(title=title, ylabel=unit, xlabel="Отсчёт" if ax is ir else "Частота, Гц")
+            ax.grid(True, alpha=0.35)
+            ax.legend(fontsize=8, ncol=2 if ax is mag and compare else 1)
+        fig.suptitle(str(self))
+        mag.set_xlim(*(self.view_range() if zoom else (0, self.fs / 2)))
+        for ax in (mag, phi, gd):
+            follow_x(ax, margin=0.05, clip=(self.DB_FLOOR, None) if ax is mag else (None, None))
 
         folder_name = "plots"
         os.makedirs(folder_name, exist_ok=True)
         now = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         filename = os.path.join(folder_name, f"filter_{now}.png")
         fig.savefig(filename, dpi=150)
-        print(f"График АЧХ и ФЧХ фильтра сохранен в файл: {filename}")
+        print(f"График характеристик фильтра сохранён в файл: {filename}")
 
         if show:
             plt.show()
@@ -108,7 +157,8 @@ class IIRFilter(Filter):
 
 
     def __init__(self, n: int, cut_off1: float, btype: str,
-                    fs: float, ftype: str, cut_off2=None, rp=None, rs=None) -> None:
+                    fs: float, ftype: str, cut_off2=None, rp=None, rs=None, *, zero_phase=True) -> None:
+        self.zero_phase = zero_phase
         self.n = n
         self.btype = btype
         self.fs = fs
@@ -197,7 +247,8 @@ class IIRFilter(Filter):
         if self.sos is None:
             self.design()
         with np.errstate(over="raise", invalid="raise", divide="raise"):
-            filtered_data = signal.sosfiltfilt(self.sos, signal_obj.data, axis=0)
+            process = signal.sosfiltfilt if self.zero_phase else signal.sosfilt
+            filtered_data = process(self.sos, signal_obj.data, axis=0)
         if not np.isfinite(filtered_data).all():
             raise ValueError("После БИХ-фильтрации получены неконечные значения.")
         new_signal = copy.copy(signal_obj)
@@ -209,9 +260,9 @@ class FIRFilter(Filter):
     WINDOWS = ("kaiser", "hann", "hamming", "blackman", "bartlett", "boxcar")
 
     @staticmethod
-    def estimate_order(fs, width, attenuation, btype):
+    def estimate_order(fs, width, attenuation, btype, *, zero_phase=True):
         """Estimate Kaiser parameters for the combined stopband attenuation."""
-        taps, beta = signal.kaiserord(attenuation / 2, width / (fs / 2))
+        taps, beta = signal.kaiserord(attenuation / (2 if zero_phase else 1), width / (fs / 2))
         order = max(2, taps - 1)
         if btype in ("highpass", "bandstop"):
             order += order % 2
@@ -220,7 +271,8 @@ class FIRFilter(Filter):
      
     def __init__(self,n: int, cut_off1: float,
                  cut_off2: float | None, btype: str, fs: float, beta: float | None = None,
-                 window: str = "kaiser") -> None:
+                 window: str = "kaiser", *, zero_phase=True) -> None:
+        self.zero_phase = zero_phase
         self.numtaps = n + 1
         self.window = window
         self.beta = 8.6 if beta is None else beta
@@ -274,10 +326,14 @@ class FIRFilter(Filter):
             self.design()
 
         x = signal_obj.data
-        if len(x) <= 3 * self.numtaps:
+        if self.zero_phase and len(x) <= 3 * self.numtaps:
             raise ValueError(f"Для фильтра требуется более {3 * self.numtaps} отсчётов")
         if self.numtaps < 256:
-            filtered_data = signal.filtfilt(self.b, 1.0, x, axis=0)
+            process = signal.filtfilt if self.zero_phase else signal.lfilter
+            filtered_data = process(self.b, 1.0, x, axis=0)
+        elif not self.zero_phase:
+            kernel = self.b.reshape((-1,) + (1,) * (x.ndim - 1))
+            filtered_data = signal.oaconvolve(x, kernel, axes=0)[:len(x)]
         else:
             # Only order samples on either side affect the retained output.
             # Odd reflection and two valid convolutions reproduce filtfilt.

@@ -239,8 +239,9 @@ def test_kaiser_estimate_and_comparison(tmp_path, monkeypatch):
     assert np.max(gain[w < 180]) < 10 ** (-97 / 20)
     before = filt.b.copy()
     fig = filt.plot(show=False, compare=True)
-    assert len(fig.axes[0].lines) == 6
-    assert not np.any(fig.axes[1].lines[0].get_ydata())
+    assert len(fig.axes[0].lines) == 7
+    assert np.nanmax(abs(fig.axes[1].lines[0].get_ydata())) > 0
+    assert np.nanmax(abs(fig.axes[1].lines[1].get_ydata())) == 0
     np.testing.assert_array_equal(before, filt.b)
     plt.close(fig)
 
@@ -281,3 +282,48 @@ def test_iir_rejects_nonfinite_output(monkeypatch):
     monkeypatch.setattr(signal, "sosfiltfilt", lambda *args, **kwargs: np.array([np.nan]))
     with pytest.raises(ValueError, match="неконечные"):
         filt.apply(samples(np.ones(100)))
+
+
+@pytest.mark.parametrize("kind", ["iir", "fir", "long_fir"])
+@pytest.mark.parametrize("zero_phase", [False, True])
+def test_filter_modes(kind, zero_phase):
+    from scipy import signal
+    from signal_analyser import FIRFilter, IIRFilter
+
+    x = np.random.default_rng(42).normal(size=(4096, 2))
+    if kind == "iir":
+        filt = IIRFilter(4, 100, "lowpass", 1024, "butter", zero_phase=zero_phase)
+        process = signal.sosfiltfilt if zero_phase else signal.sosfilt
+        expected = process(filt.sos, x, axis=0)
+        b, a = signal.sos2tf(filt.sos)
+    else:
+        order = 31 if kind == "fir" else 512
+        filt = FIRFilter(order, 100, None, "lowpass", 1024, zero_phase=zero_phase)
+        process = signal.filtfilt if zero_phase else signal.lfilter
+        b, a = filt.b, [1]
+        expected = process(b, a, x, axis=0)
+    np.testing.assert_allclose(filt.apply(samples(x)).data, expected, atol=1e-12)
+    w, gain = filt.response()
+    _, h = signal.freqz(b, a, worN=w, fs=1024)
+    np.testing.assert_allclose(gain, abs(h)**(2 if zero_phase else 1), atol=1e-12)
+    grid = np.arange(10., 90., 10.)
+    _, gd = signal.group_delay((b, a), w=grid, fs=1024)
+    np.testing.assert_allclose(filt._delay(grid), gd, atol=1e-9)
+    impulse, symmetric = filt.impulse_responses()
+    unit = np.zeros(4096)
+    unit[2048] = 1
+    response = filt.apply(samples(unit)).data
+    target = symmetric if zero_phase else impulse
+    start = 2048 - (len(impulse) - 1 if zero_phase else 0)
+    np.testing.assert_allclose(response[start:start+len(target)], target, atol=1e-10)
+
+
+def test_one_pass_short_record_and_kaiser():
+    from signal_analyser import FIRFilter, IIRFilter
+
+    for filt in (FIRFilter(32, 100, None, "lowpass", 1024, zero_phase=False),
+                 IIRFilter(4, 100, "lowpass", 1024, "butter", zero_phase=False)):
+        assert filt.apply(samples(np.ones(4))).data.shape == (4,)
+    single = FIRFilter.estimate_order(1024, 40, 80, "lowpass", zero_phase=False)
+    double = FIRFilter.estimate_order(1024, 40, 80, "lowpass")
+    assert single[0] > double[0] and single[1] > double[1]
