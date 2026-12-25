@@ -126,3 +126,59 @@ def test_parse_signal_spec_errors():
         except ValueError:
             continue
         raise AssertionError(f"ожидалась ошибка для {bad!r}")
+
+
+def test_ring_windows_are_snapshots_across_wrap():
+    rb = RingBuffer(8)
+    rb.write(np.arange(6))
+    rb.write(np.arange(6, 11))
+    snapshots = [(end, n, rb.window(end, n))
+                 for end in range(3, 12) for n in range(end - 3 + 1)]
+    rb.write(np.zeros(8))
+    for end, n, snapshot in snapshots:
+        np.testing.assert_array_equal(snapshot, np.arange(end - n, end))
+
+
+def test_binning_matches_interpolation_and_maxima():
+    from live.dsp import LogBinner
+
+    for n in (1024, 4096, 16384):
+        freq = np.fft.rfftfreq(n, 1 / FS)
+        y = np.random.default_rng(n).normal(size=len(freq))
+        for log in (True, False):
+            for cols in (600, 1200):
+                b = LogBinner(freq, 20 if log else 0, FS / 2, cols, log)
+                ref = np.where(b.multi, np.maximum.reduceat(y, b.idx[:-1]),
+                               np.interp(b.x, b.freqs, y))
+                np.testing.assert_allclose(b(y), ref, atol=1e-12)
+
+
+def test_audio_callback_matches_reference_including_loop_and_clipping():
+    from types import SimpleNamespace
+    from live.engine import AudioEngine
+    from live.sources import _LoopSource
+
+    data = np.linspace(-3, 3, 777, dtype=np.float32)
+    engine = AudioEngine(_LoopSource(data, FS), Quantizer())
+    timing = SimpleNamespace(currentTime=0, outputBufferDacTime=0)
+    pos = 0
+    for n in (128, 256, 1024, 128):
+        out = np.empty((n, 2), dtype=np.float32)
+        engine._cb_output(out, n, timing, False)
+        assert engine.error is None
+        chunk = data[np.arange(pos, pos+n) % len(data)]
+        np.testing.assert_array_equal(engine.ring.latest(n), chunk)
+        np.testing.assert_array_equal(out[:, 0], np.clip(chunk * engine.volume, -1, 1))
+        np.testing.assert_array_equal(out[:, 1], out[:, 0])
+        pos += n
+
+
+def test_shaper_matches_python_across_blocks_and_order_changes():
+    x = np.random.default_rng(42).normal(size=1024).astype(np.float32)
+    fast, ref = Quantizer(seed=7), Quantizer(seed=7)
+    ref.use_numba = False
+    for order in (1, 3, 2, 0):
+        for q in (fast, ref):
+            q.configure(8, True, order)
+        for block in np.array_split(x, 5):
+            np.testing.assert_array_equal(fast.process(block), ref.process(block))

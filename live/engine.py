@@ -103,7 +103,7 @@ class AudioEngine:
             if self.paused:
                 outdata.fill(0)
                 return
-            self._emit(indata[:, 0].copy(), outdata, play=self.monitor)
+            self._emit(indata[:, 0], outdata, play=self.monitor)
             self._sync = (self.ring.total, frames, time.currentTime,
                           time.outputBufferDacTime - time.currentTime)
         except Exception as exc:
@@ -114,6 +114,9 @@ class AudioEngine:
         y = self.quantizer.process(chunk) if self.quantizer else chunk
         self.ring.write(y)
         if play:
-            outdata[:] = np.clip(y * self.volume, -1.0, 1.0)[:, None]
+            left = outdata[:, 0]
+            np.multiply(y, self.volume, out=left)
+            np.clip(left, -1.0, 1.0, out=left)
+            outdata[:, 1] = left
         else:
             outdata.fill(0)

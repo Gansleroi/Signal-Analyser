@@ -20,6 +20,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+opengl = ["moderngl>=5.10"]
 test = ["pytest>=7.0", "coverage>=7.10", "ruff>=0.9"]
 
 [project.scripts]

@@ -2,7 +2,7 @@
 
 import numpy as np
 import pyqtgraph as pg
-from pyqtgraph.Qt import QtCore, QtWidgets
+from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 from .dsp import LiveSpectrum, LogBinner, Quantizer, RowScheduler, peak_info
 from .engine import AudioEngine
@@ -19,10 +19,68 @@ WF_ROWS = WF_ROWS_PER_SEC * WF_SECONDS
 F_MIN = 20.0
 
 
+class WaterfallImage(pg.ImageItem):
+    def render(self):
+        super().render()
+        # Qt быстрее масштабирует RGB32, чем индексированное изображение.
+        if self.qimage is not None:
+            self.qimage = self.qimage.convertToFormat(QtGui.QImage.Format.Format_RGB32)
+
+
+class SpectrumCurve(pg.GraphicsObject):
+    """Fixed plot limits let both traces reuse their scene geometry."""
+
+    def __init__(self, pen, brush=None):
+        super().__init__()
+        self.pen = pen
+        self.brush = pg.mkBrush(brush) if brush is not None else None
+        self._rect = QtCore.QRectF()
+        self._path = None
+        self._x = self._y = None
+
+    def boundingRect(self):
+        return self._rect
+
+    # Keep both curves available to the plot's data exporters.
+    def implements(self, interface=None):
+        return ["plotData"] if interface is None else interface == "plotData"
+
+    def name(self):
+        return None
+
+    def getData(self):
+        return self._x, self._y
+
+    def setData(self, x, y):
+        if self._x is not x:
+            self.prepareGeometryChange()
+            # Include a bin on each side and the complete dB range.
+            self._rect = QtCore.QRectF(x[0] - (x[1] - x[0]), DB_MIN,
+                                       x[-1] - x[0] + 2 * (x[1] - x[0]), DB_MAX - DB_MIN)
+        self._x, self._y = x, y
+        self._path = None
+        self.update()
+
+    def paint(self, painter, option, widget):
+        if self._x is None:
+            return
+        if self._path is None:
+            self._path = pg.arrayToQPath(self._x, self._y, connect="all")
+        if self.brush is not None:
+            fill = QtGui.QPainterPath(self._path)
+            fill.lineTo(self._x[-1], DB_MIN)
+            fill.lineTo(self._x[0], DB_MIN)
+            fill.closeSubpath()
+            painter.fillPath(fill, self.brush)
+        painter.setPen(self.pen)
+        painter.drawPath(self._path)
+
+
 class SpectrumWindow(QtWidgets.QMainWindow):
     def __init__(self, engine: AudioEngine, quantizer: Quantizer,
-                 fft_size: int = 4096, fps: int = 30) -> None:
+                 fft_size: int = 4096, fps: int = 30, renderer: str = "qt") -> None:
         super().__init__()
+        self.renderer = renderer
         self.fps = fps
         self.engine, self.quant = engine, quantizer
         self.fs = engine.source.fs
@@ -30,6 +88,7 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         self.wf_clock = RowScheduler(self.fs, WF_ROWS_PER_SEC)
         self._wf_last = None
         self._seeking = False
+        self._status_countdown = 0
 
         self.setWindowTitle(f"Live-анализатор спектра — {engine.source.name}")
         self.resize(1200, 800)
@@ -118,9 +177,18 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         self.plot.setLabel("bottom", "Частота, Гц")
         self.plot.showGrid(x=True, y=True, alpha=0.3)
         self.plot.setMouseEnabled(x=True, y=False)
-        self.curve = self.plot.plot(pen=pg.mkPen((0, 220, 255), width=1),
-                                    fillLevel=DB_MIN, brush=(0, 220, 255, 40))
-        self.peak_curve = self.plot.plot(pen=pg.mkPen((255, 200, 0, 200), width=1))
+        if self.renderer == "qt":
+            self.curve = SpectrumCurve(
+                pen=pg.mkPen((0, 220, 255), width=1),
+                brush=(0, 220, 255, 40),
+            )
+            self.peak_curve = SpectrumCurve(pen=pg.mkPen((255, 200, 0, 200), width=1))
+            self.plot.addItem(self.curve)
+            self.plot.addItem(self.peak_curve)
+        else:
+            from .gpu import DeviceCurve
+            self.curve = DeviceCurve(self.renderer, DB_MIN, DB_MAX)
+            self.plot.addItem(self.curve)
         root.addWidget(self.plot, 3)
 
         # --- водопад
@@ -128,14 +196,19 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         self.wf_plot.setLabel("bottom", "Частота, Гц")
         self.wf_plot.setMouseEnabled(x=False, y=False)
         self.wf_plot.hideAxis("left")
-        self.wf_img = pg.ImageItem()
+        self.wf_img = WaterfallImage()
         self.wf_plot.addItem(self.wf_img)
+        self._wf_scale = 255.0 / (DB_MAX - DB_MIN)
         try:
             lut = pg.colormap.get("inferno").getLookupTable(0.0, 1.0, 256)
             self.wf_img.setLookupTable(lut)
+            self._wf_scale = len(lut) / (DB_MAX - DB_MIN)
         except Exception:
             pass                                    # останется серая шкала
         root.addWidget(self.wf_plot, 2)
+        for plot in (self.plot, self.wf_plot):
+            for side in ("left", "bottom"):
+                plot.getAxis(side).setCacheMode(QtWidgets.QGraphicsItem.CacheMode.DeviceCoordinateCache)
 
         # --- перемотка (для файлов и генератора)
         if getattr(self.engine.source, "seekable", False):
@@ -181,8 +254,8 @@ class SpectrumWindow(QtWidgets.QMainWindow):
 
         self._make_binners()
         self.wf_clock.reset(self.engine.audible_pos())
-        self.wf = np.full((WF_ROWS, WF_COLS), DB_MIN, dtype=np.float32)
-        self.wf_img.setImage(self.wf, autoLevels=False, levels=(DB_MIN, DB_MAX))
+        self.wf = np.zeros((WF_ROWS, WF_COLS), dtype=np.uint8)
+        self.wf_img.setImage(self.wf, autoLevels=False)
         self.wf_img.setRect(QtCore.QRectF(x0, 0.0, x1 - x0, float(WF_ROWS)))
         self.wf_plot.disableAutoRange()
         self.wf_plot.setXRange(x0, x1, padding=0)
@@ -195,8 +268,8 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         fr = self.spec.freqs
         self.bin_curve = LogBinner(fr, lo, f_max, CURVE_COLS, self.log_x)
         self.bin_wf = LogBinner(fr, lo, f_max, WF_COLS, self.log_x)
-        # в log-режиме pyqtgraph сам берёт log10 от x, поэтому x отдаём в Гц
-        self.curve_x = self.bin_curve.x
+        # PlotCurveItem принимает готовые координаты, общие для обеих линий.
+        self.curve_x = np.log10(self.bin_curve.x) if self.log_x else self.bin_curve.x
 
     # ---- обработчики -------------------------------------------------------
     def _on_pause(self, on: bool) -> None:
@@ -225,28 +298,36 @@ class SpectrumWindow(QtWidgets.QMainWindow):
     # ---- главный цикл отрисовки ---------------------------------------------
     def _tick(self) -> None:
         src = self.engine.source
+        audible = self.engine.audible_pos()
         if getattr(src, "seekable", False) and not self._seeking:
             dur = max(src.duration, 1e-9)
+            lag = (self.engine.ring.total - audible) / self.fs
+            shown = (src.position - lag) % dur
             self.sld_seek.blockSignals(True)
-            self.sld_seek.setValue(int(((src.position - self.engine.lag_seconds()) % dur) / dur * 1000))
+            self.sld_seek.setValue(int(shown / dur * 1000))
             self.sld_seek.blockSignals(False)
-            shown = (src.position - self.engine.lag_seconds()) % dur   # что реально звучит
             self.lbl_time.setText(f"{_mmss(shown)} / {_mmss(src.duration)}")
 
         if self.engine.paused:
             return
 
-        audible = self.engine.audible_pos()            # что звучит сейчас, а не что только записано
         block = self.engine.ring.window(audible, self.spec.n)
         if block is None:
             block = self.engine.ring.latest(self.spec.n)
         db = self.spec.process(block, dt_scale=60.0 / self.fps)
 
         self.curve.setData(self.curve_x, self.bin_curve(db))
-        if self.chk_peak.isChecked():
+        if self.renderer != "qt":
+            self.curve.peak = self.bin_curve(self.spec.peak) if self.chk_peak.isChecked() else None
+            if self.curve.error:
+                self.timer.stop()
+                self.lbl_status.setText(str(self.curve.error))
+                return
+        elif self.chk_peak.isChecked():
+            self.peak_curve.show()
             self.peak_curve.setData(self.curve_x, self.bin_curve(self.spec.peak))
         else:
-            self.peak_curve.setData([], [])
+            self.peak_curve.hide()
 
         # Водопад: ровно WF_ROWS_PER_SEC строк на секунду звука (по отсчётам).
         ring = self.engine.ring
@@ -262,9 +343,15 @@ class SpectrumWindow(QtWidgets.QMainWindow):
                     rows[i] = self._wf_last       # повторяем предыдущую строку, не рисуем чёрную
             k = len(ends)
             self.wf[:-k] = self.wf[k:]
-            self.wf[-k:] = rows
-            self.wf_img.setImage(self.wf, autoLevels=False, levels=(DB_MIN, DB_MAX))
+            # Храним индексы палитры, пересчитываем только новые строки.
+            self.wf[-k:] = pg.functions.rescaleData(rows, self._wf_scale, DB_MIN, dtype=np.uint8)
+            self.wf_img.setImage(self.wf, autoLevels=False)
 
+        # Числовые показания достаточно обновлять 10 раз в секунду.
+        if self._status_countdown and self.engine.error is None:
+            self._status_countdown -= 1
+            return
+        self._status_countdown = max(0, self.fps // 10 - 1)
         pf, pl = peak_info(db, self.spec.freqs)
         rms = 20.0 * np.log10(np.sqrt(np.mean(block.astype(np.float64) ** 2)) + 1e-12)
         bits = self.quant.bits
@@ -289,13 +376,13 @@ def _mmss(sec: float) -> str:
 
 
 def run(source, fft_size: int = 4096, block: int = 1024, fps: int = 30,
-        device=None) -> None:
+        device=None, renderer="qt") -> None:
     pg.setConfigOptions(imageAxisOrder="row-major", antialias=False)  # useOpenGL=True — по желанию, проверить
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     quant = Quantizer()
     engine = AudioEngine(source, quant, block=block, device=device)
-    win = SpectrumWindow(engine, quant, fft_size=fft_size, fps=fps)
+    win = SpectrumWindow(engine, quant, fft_size=fft_size, fps=fps, renderer=renderer)
     win.show()
     engine.start()
     (app.exec if hasattr(app, "exec") else app.exec_)()

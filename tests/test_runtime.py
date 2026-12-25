@@ -43,6 +43,14 @@ def test_stereo_roundtrip(stereo):
         FileSource(stereo, start_s=1)
 
 
+@pytest.mark.parametrize("args", [["gen", "sine:440"], ["file", "test.wav"], ["mic"]])
+def test_live_renderer_selection(args):
+    parser = live_main.build_parser()
+    assert parser.parse_args(args).renderer == "qt"
+    for renderer in ("qt", "opengl", "wgpu"):
+        assert parser.parse_args([*args, "--renderer", renderer]).renderer == renderer
+
+
 def test_live_entrypoints(monkeypatch, stereo):
     run = Mock()
     monkeypatch.setattr(app, "run", run)

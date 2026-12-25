@@ -45,9 +45,12 @@ class _LoopSource(Source):
         self._pos = int(np.clip(seconds * self.fs, 0, max(0, len(self._data) - 1)))
 
     def read(self, frames: int) -> np.ndarray:
-        out = np.zeros(frames, dtype=np.float32)
         n = len(self._data)
         pos, i = self._pos, 0
+        if pos + frames <= n:
+            self._pos = pos + frames
+            return self._data[pos:pos + frames].copy()
+        out = np.zeros(frames, dtype=np.float32)
         while i < frames:
             if pos >= n:
                 if not self.loop:

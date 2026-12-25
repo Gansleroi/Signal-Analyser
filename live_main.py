@@ -19,6 +19,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--block", type=int, default=1024,
                         help="размер аудио-блока; меньше = меньше задержка, больше риск щелчков")
     common.add_argument("--fps", type=int, default=60, help="частота обновления графика")
+    common.add_argument("--renderer", choices=["qt", "opengl", "wgpu"], default="qt")
     common.add_argument("--device", default=None, help="индекс или имя аудиоустройства")
 
     p = argparse.ArgumentParser(description=__doc__,
@@ -70,7 +71,11 @@ def main(argv=None) -> int:
         return 1
 
     try:
-        run(source, fft_size=args.fft, block=args.block, fps=args.fps, device=device)
+        run(source, fft_size=args.fft, block=args.block, fps=args.fps, device=device,
+            renderer=args.renderer)
+    except (ImportError, RuntimeError) as exc:
+        print(f"Ошибка запуска: {exc}")
+        return 1
     except OSError as exc:        # например, нет PortAudio / звуковой карты
         print(f"Ошибка аудио: {exc}")
         return 1

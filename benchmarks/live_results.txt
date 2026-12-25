@@ -1,0 +1,144 @@
+old1
+offscreen PyQt6 0.14.0 Numba: True
+Stage                       N       p50       p95       p99
+qt default, FFT 4096, 60 fps, budget 16.67 ms
+frame                     400    4.5180    7.6129    8.9964 ms
+tick                      400    0.7459    1.3173    1.8306 ms
+FFT + dB                  400    0.1995    0.3625    0.5119 ms
+binning                   400    0.1374    0.2377    0.3313 ms
+spectrum paint            400    2.4000    3.6178    3.8868 ms
+waterfall paint           100    1.7239    2.2093    2.9388 ms
+Over budget: 0
+qt default, FFT 16384, 60 fps, budget 16.67 ms
+frame                     400    5.2480    8.7301    9.7306 ms
+tick                      400    1.1123    1.9192    2.3961 ms
+FFT + dB                  400    0.3618    0.7112    0.8234 ms
+binning                   400    0.2029    0.3261    0.4014 ms
+spectrum paint            400    2.6817    3.7239    4.3123 ms
+waterfall paint           100    1.8252    2.4619    3.0129 ms
+Over budget: 0
+qt default, FFT 4096, 120 fps, budget 8.33 ms
+frame                     400    3.8749    6.9149    8.6125 ms
+tick                      400    0.6778    1.2263    1.5499 ms
+FFT + dB                  400    0.1768    0.3408    0.4595 ms
+binning                   400    0.1285    0.2225    0.3096 ms
+spectrum paint            400    2.2756    3.3850    4.3947 ms
+waterfall paint            50    1.7133    2.3076    4.2257 ms
+Over budget: 6
+Startup seconds [1.156 1.151 1.153 1.163 1.21 ] median 1.1563212989995009
+128 0 us p50/p95/p99 [ 9.8555  24.64675 48.8998 ]
+128 8 us p50/p95/p99 [ 33.1525   75.7734  111.17475]
+256 0 us p50/p95/p99 [16.014   38.06705 56.75426]
+256 8 us p50/p95/p99 [ 42.714   108.8478  151.96105]
+1024 0 us p50/p95/p99 [17.7015  47.44125 75.60394]
+1024 8 us p50/p95/p99 [ 75.85    154.78335 244.1889 ]
+new1
+offscreen PyQt6 0.14.0 Numba: True
+Stage                       N       p50       p95       p99
+qt default, FFT 4096, 60 fps, budget 16.67 ms
+frame                     400    2.9732    5.1945    6.1456 ms
+tick                      400    0.4287    0.8823    1.2014 ms
+FFT + dB                  400    0.1697    0.3174    0.4024 ms
+binning                   400    0.0776    0.1563    0.2358 ms
+spectrum paint            400    1.8335    2.6532    3.3703 ms
+waterfall paint           100    0.9421    1.7032    2.0013 ms
+Over budget: 0
+qt default, FFT 16384, 60 fps, budget 16.67 ms
+frame                     400    3.5247    6.2583    7.4905 ms
+tick                      400    0.6883    1.4272    1.9672 ms
+FFT + dB                  400    0.3187    0.6832    0.9536 ms
+binning                   400    0.1112    0.2105    0.3064 ms
+spectrum paint            400    2.1254    3.2060    3.6725 ms
+waterfall paint           100    0.9716    1.7173    2.0429 ms
+Over budget: 0
+qt default, FFT 4096, 120 fps, budget 8.33 ms
+frame                     400    2.6870    4.6863    6.0875 ms
+tick                      400    0.4112    0.7974    0.9549 ms
+FFT + dB                  400    0.1760    0.3038    0.4586 ms
+binning                   400    0.0784    0.1635    0.2084 ms
+spectrum paint            400    1.8413    2.9466    3.3631 ms
+waterfall paint            50    0.9636    1.7252    1.9953 ms
+Over budget: 0
+Startup seconds [0.797 0.972 0.795 0.842 0.81 ] median 0.8097744650003733
+128 0 us p50/p95/p99 [18.301   32.97255 51.13904]
+128 8 us p50/p95/p99 [26.816   64.0634  90.85809]
+256 0 us p50/p95/p99 [10.848   27.2003  48.81792]
+256 8 us p50/p95/p99 [ 31.3165   77.3086  106.89879]
+1024 0 us p50/p95/p99 [12.2135  35.82005 56.74483]
+1024 8 us p50/p95/p99 [ 60.116   138.9976  186.23413]
+new2
+offscreen PyQt6 0.14.0 Numba: True
+Stage                       N       p50       p95       p99
+qt default, FFT 4096, 60 fps, budget 16.67 ms
+frame                     400    2.8585    5.4033    7.6073 ms
+tick                      400    0.4193    0.8906    1.3426 ms
+FFT + dB                  400    0.1663    0.3105    0.4980 ms
+binning                   400    0.0758    0.1722    0.2308 ms
+spectrum paint            400    1.7894    3.1441    3.5272 ms
+waterfall paint           100    0.9480    2.0317    2.2424 ms
+Over budget: 0
+qt default, FFT 16384, 60 fps, budget 16.67 ms
+frame                     400    3.4314    5.8491    7.4099 ms
+tick                      400    0.6442    1.2824    2.0489 ms
+FFT + dB                  400    0.3046    0.6072    0.9174 ms
+binning                   400    0.1031    0.1978    0.2593 ms
+spectrum paint            400    2.0563    3.4776    3.9356 ms
+waterfall paint           100    0.9079    1.6035    1.9189 ms
+Over budget: 0
+qt default, FFT 4096, 120 fps, budget 8.33 ms
+frame                     400    2.8879    5.1451    6.8209 ms
+tick                      400    0.4372    0.8883    1.1845 ms
+FFT + dB                  400    0.1788    0.3735    0.4393 ms
+binning                   400    0.0830    0.1717    0.2262 ms
+spectrum paint            400    2.0018    3.0979    3.5762 ms
+waterfall paint            50    1.0331    1.9428    2.1112 ms
+Over budget: 0
+Startup seconds [0.838 0.781 0.849 0.796 0.755] median 0.7958649209995201
+128 0 us p50/p95/p99 [13.055   26.54305 50.32308]
+128 8 us p50/p95/p99 [24.943   60.7112  92.34419]
+256 0 us p50/p95/p99 [ 9.696   26.68765 45.22861]
+256 8 us p50/p95/p99 [ 30.4455   65.86045 100.01414]
+1024 0 us p50/p95/p99 [11.86    26.427   50.08133]
+1024 8 us p50/p95/p99 [ 75.186   151.9035  207.01888]
+old2
+offscreen PyQt6 0.14.0 Numba: True
+Stage                       N       p50       p95       p99
+qt default, FFT 4096, 60 fps, budget 16.67 ms
+frame                     400    4.9017    8.8549   11.7559 ms
+tick                      400    0.8340    1.4115    1.8231 ms
+FFT + dB                  400    0.2121    0.3701    0.4846 ms
+binning                   400    0.1527    0.2742    0.3159 ms
+spectrum paint            400    2.5601    4.1403    6.3091 ms
+waterfall paint           100    1.8076    2.9909    3.3507 ms
+Over budget: 0
+qt default, FFT 16384, 60 fps, budget 16.67 ms
+frame                     400    5.4674    8.8209   10.2617 ms
+tick                      400    1.1545    1.9213    2.3636 ms
+FFT + dB                  400    0.3664    0.7477    0.9357 ms
+binning                   400    0.2118    0.3569    0.4602 ms
+spectrum paint            400    2.7972    4.1259    4.7693 ms
+waterfall paint           100    1.8183    2.7157    3.2316 ms
+Over budget: 0
+qt default, FFT 4096, 120 fps, budget 8.33 ms
+frame                     400    4.0968    6.9834    8.3631 ms
+tick                      400    0.7109    1.2902    1.6714 ms
+FFT + dB                  400    0.1873    0.3305    0.5247 ms
+binning                   400    0.1322    0.2329    0.3184 ms
+spectrum paint            400    2.3481    3.5356    4.2171 ms
+waterfall paint            50    1.7138    2.9690    3.3707 ms
+Over budget: 5
+Startup seconds [1.324 1.292 1.342 1.339 1.416] median 1.3393890770003054
+128 0 us p50/p95/p99 [10.8035  31.9588  59.42396]
+128 8 us p50/p95/p99 [ 38.6135  113.01715 151.68849]
+256 0 us p50/p95/p99 [12.7905  30.495   57.25345]
+256 8 us p50/p95/p99 [ 45.017   107.0415  150.89378]
+1024 0 us p50/p95/p99 [17.3285  44.03285 66.7737 ]
+1024 8 us p50/p95/p99 [ 90.51    178.8283  236.89899]
+
+Paired audio callback (block, bits, [old_us new_us])
+128 0 [12.146505 10.211095]
+128 8 [47.40745  34.548525]
+256 0 [16.66725 14.06362]
+256 8 [53.86947 40.81319]
+1024 0 [23.286465 17.31571 ]
+1024 8 [106.19946   87.571485]

@@ -2,6 +2,8 @@
 
 import threading
 from math import comb
+from importlib.util import find_spec
+from functools import lru_cache
 
 import numpy as np
 
@@ -11,23 +13,27 @@ except ImportError:                    # без scipy работает и на n
     _rfft = np.fft.rfft
 
 
-try:                                   # необязательно: ускоряет шумоформирование
-    from numba import njit
-    HAVE_NUMBA = True
-except ImportError:
-    njit = None
-    HAVE_NUMBA = False
+HAVE_NUMBA = find_spec("numba") is not None
 
 
 def _shape_kernel(xs, err, coef, vmin, step, levels):
     """Ядро шумоформирования: тот же алгоритм, что в Quantizer.process,
     но на массивах, чтобы numba мог его скомпилировать. err меняется на месте."""
-    out = np.empty(xs.size)
+    out = np.empty(xs.size, dtype=np.float32)
     order = coef.size
+    e1 = e2 = 0.0
+    e0 = err[0]
+    if order > 1:
+        e1 = err[1]
+    if order > 2:
+        e2 = err[2]
     for n in range(xs.size):
         v = xs[n]
-        for k in range(order):
-            v += coef[k] * err[k]
+        v += coef[0] * e0
+        if order > 1:
+            v += coef[1] * e1
+        if order > 2:
+            v += coef[2] * e2
         c = int((v - vmin) / step)
         if c < 0:
             c = 0
@@ -39,14 +45,26 @@ def _shape_kernel(xs, err, coef, vmin, step, levels):
             e = step
         elif e < -step:
             e = -step
-        for k in range(order - 1, 0, -1):
-            err[k] = err[k - 1]
-        err[0] = e
+        e2, e1, e0 = e1, e0, e
         out[n] = q
+    err[0] = e0
+    if order > 1:
+        err[1] = e1
+    if order > 2:
+        err[2] = e2
     return out
 
 
-_shape_fast = njit(cache=True)(_shape_kernel) if HAVE_NUMBA else None
+@lru_cache(maxsize=1)
+def _load_shaper():
+    """Импорт и прогрев только при включении, вне блокировки аудиопотока."""
+    try:
+        from numba import njit
+    except ImportError:
+        return None
+    kernel = njit(cache=True)(_shape_kernel)
+    kernel(np.zeros(2), np.zeros(1), np.array([-1.0]), -1.0, 0.1, 16)
+    return kernel
 
 
 class RingBuffer:
@@ -80,8 +98,14 @@ class RingBuffer:
         """Последние n отсчётов в хронологическом порядке (копия)."""
         n = min(int(n), self.size)
         with self._lock:
-            idx = np.arange(self._pos - n, self._pos)
-            return np.take(self._buf, idx, mode="wrap")
+            return self._copy_window(self._pos, n)
+
+    def _copy_window(self, stop: int, n: int) -> np.ndarray:
+        """Копируем под блокировкой, чтобы запись не изменила окно."""
+        start = (stop - n) % self.size
+        if start + n <= self.size:
+            return self._buf[start:start + n].copy()
+        return np.concatenate((self._buf[start:], self._buf[:start + n - self.size]))
 
 
     def window(self, end: int, n: int):
@@ -93,7 +117,7 @@ class RingBuffer:
             if end > self.total or end - n < self.total - self.size:
                 return None
             stop = self._pos - (self.total - end)
-            return np.take(self._buf, np.arange(stop - n, stop), mode="wrap")
+            return self._copy_window(stop, n)
 
 
 class RowScheduler:
@@ -155,7 +179,10 @@ class LiveSpectrum:
             raise ValueError(f"ожидался блок из {self.n} отсчётов, получено {block.size}")
         amp = np.abs(_rfft(block.astype(np.float32, copy=False) * self._w32)) / self.norm
         amp[1:None if self.n % 2 else -1] *= 2.0                          # DC и Найквист не удваиваем
-        return np.maximum(20.0 * np.log10(amp + 1e-12), self.FLOOR_DB)
+        amp += 1e-12
+        np.log10(amp, out=amp)
+        amp *= 20.0
+        return np.maximum(amp, self.FLOOR_DB, out=amp)
 
     def process(self, block: np.ndarray, dt_scale: float = 1.0) -> np.ndarray:
         db = self.analyze(block)
@@ -183,10 +210,25 @@ class LogBinner:
         self.x = np.sqrt(edges[:-1] * edges[1:]) if log else 0.5 * (edges[:-1] + edges[1:])
         self.idx = np.searchsorted(freqs, edges).clip(0, freqs.size - 1)
         self.multi = np.diff(self.idx) > 1
+        # The FFT grid and column centers stay constant between axis changes.
+        # Interpolate sparse columns only, reduce dense columns in one pass.
+        self._sparse = np.flatnonzero(~self.multi)
+        self._first = int(np.argmax(self.multi)) if self.multi.any() else cols
+        centers = self.x[self._sparse].clip(freqs[0], freqs[-1])
+        self._right = np.searchsorted(freqs, centers).clip(1, freqs.size - 1)
+        self._left = np.maximum(self._right - 1, 0)
+        span = freqs[self._right] - freqs[self._left]
+        self._weight = np.divide(centers - freqs[self._left], span,
+                                 out=np.zeros_like(centers), where=span != 0)
 
     def __call__(self, y: np.ndarray) -> np.ndarray:
-        mx = np.maximum.reduceat(y, self.idx[:-1])
-        return np.where(self.multi, mx, np.interp(self.x, self.freqs, y))
+        out = np.empty(self.x.size)
+        if self._first < out.size:
+            out[self._first:] = np.maximum.reduceat(y, self.idx[self._first:-1])
+        if self._sparse.size:
+            a = y[self._left].astype(np.float64, copy=False)
+            out[self._sparse] = a + self._weight * (y[self._right] - a)
+        return out
 
 
 def peak_info(db: np.ndarray, freqs: np.ndarray, fmin: float = 20.0):
@@ -227,13 +269,13 @@ class Quantizer:
         self.bits = 0
         self.dither = False
         self.order = 0
-        self._err = []
+        self._kernel = None
         self.configure(bits, dither, order)
-        if self.use_numba:                    # компиляция сейчас, а не посреди воспроизведения
-            _shape_fast(np.zeros(2), np.zeros(1), np.array([-1.0]), -1.0, 0.1, 16)
 
     def configure(self, bits: int | None = None, dither: bool | None = None,
                   order: int | None = None) -> None:
+        if self.use_numba and (order or self.order) and (bits or self.bits):
+            self._kernel = _load_shaper()
         with self._lock:
             if bits is not None:
                 self.bits = int(bits)
@@ -241,7 +283,9 @@ class Quantizer:
                 self.dither = bool(dither)
             if order is not None:
                 self.order = max(0, min(self.MAX_ORDER, int(order)))
-            self._err = [0.0] * self.order
+            self._err = np.zeros(self.order)
+            self._coef = np.array([(-1) ** k * comb(self.order, k)
+                                   for k in range(1, self.order + 1)], dtype=np.float64)
 
     @property
     def lsb(self) -> float:
@@ -258,21 +302,18 @@ class Quantizer:
 
             xs = np.asarray(x, dtype=np.float64)
             if dither:
-                xs = (xs + self._rng.uniform(-step / 2, step / 2, xs.shape)
-                      + self._rng.uniform(-step / 2, step / 2, xs.shape))
+                noise = self._rng.uniform(-step / 2, step / 2, (2, *xs.shape))
+                xs = xs + noise[0]
+                xs += noise[1]
 
             if order == 0:
                 codes = np.clip(np.floor((xs - vmin) / step), 0, levels - 1)
                 return (vmin + (codes + 0.5) * step).astype(np.float32)
 
-            coef = [(-1) ** k * comb(order, k) for k in range(1, order + 1)]
-            if self.use_numba:
-                err_arr = np.array(self._err, dtype=np.float64)
-                out = _shape_fast(xs, err_arr, np.array(coef, dtype=np.float64),
-                                  vmin, step, levels)
-                self._err = err_arr.tolist()
-                return out.astype(np.float32)
-            err = self._err
+            if self.use_numba and self._kernel is not None:
+                return self._kernel(xs, self._err, self._coef, vmin, step, levels)
+            err = self._err.tolist()
+            coef = self._coef.tolist()
             out = np.empty(xs.size, dtype=np.float64)
             for n, v0 in enumerate(xs.tolist()):
                 v = v0
@@ -288,5 +329,5 @@ class Quantizer:
                     e = -step
                 err = [e] + err[:-1]
                 out[n] = q
-            self._err = err
+            self._err[:] = err
             return out.astype(np.float32)
