@@ -255,3 +255,29 @@ def test_narrow_fir_plot_grid():
     assert np.count_nonzero((w >= 420) & (w <= 425)) > 50
     _, h = freqz(filt.b, worN=w, fs=filt.fs)
     np.testing.assert_allclose(gain, abs(h)**2, atol=1e-12)
+
+
+def test_iir_narrow_band_overflow_and_recovery():
+    import warnings
+    from signal_analyser import IIRFilter
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with pytest.raises(ValueError):
+            IIRFilter(500, 430, "bandpass", 44100, "butter", 450)
+        filt = IIRFilter(4, 430, "bandpass", 44100, "butter", 450)
+        t = np.arange(132300) / 44100
+        tone = np.sin(2 * np.pi * 440 * t)
+        y = filt.apply(samples(tone + np.sin(2 * np.pi * 600 * t))).data
+        assert np.isfinite(y).all()
+        np.testing.assert_allclose(y[44100:-44100], tone[44100:-44100], atol=1e-6)
+
+
+def test_iir_rejects_nonfinite_output(monkeypatch):
+    from scipy import signal
+    from signal_analyser import IIRFilter
+
+    filt = IIRFilter(4, 430, "bandpass", 44100, "butter", 450)
+    monkeypatch.setattr(signal, "sosfiltfilt", lambda *args, **kwargs: np.array([np.nan]))
+    with pytest.raises(ValueError, match="неконечные"):
+        filt.apply(samples(np.ones(100)))

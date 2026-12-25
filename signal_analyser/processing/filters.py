@@ -1,5 +1,6 @@
 from signals.base import SampledSignal
 import copy
+import warnings
 from scipy import signal
 import numpy as np
 import matplotlib.pyplot as plt
@@ -43,7 +44,11 @@ class Filter:
             if zoom:
                 grid = np.union1d(grid, np.linspace(*self.view_range(), 2049))
             w, h = signal.sosfreqz(self.sos, worN=np.union1d(grid, self.Wn), fs=self.fs)
-        return w, np.abs(h) ** 2
+        with np.errstate(over="raise", invalid="raise"):
+            gain = np.abs(h) ** 2
+        if not np.isfinite(gain).all():
+            raise ValueError("Не удалось вычислить конечную АЧХ.")
+        return w, gain
 
     def plot(self, show: bool = True, zoom: bool = True, compare: bool = False):
         w, gain = self.response(zoom)
@@ -98,6 +103,9 @@ class Filter:
 
 
 class IIRFilter(Filter):
+    # Conservative interactive limit. Narrow bands can fail even below it.
+    CLI_MAX_ORDER = 32
+
 
     def __init__(self, n: int, cut_off1: float, btype: str,
                     fs: float, ftype: str, cut_off2=None, rp=None, rs=None) -> None:
@@ -170,12 +178,28 @@ class IIRFilter(Filter):
         if self.rs is not None:
             kwargs['rs'] = self.rs
             
-        self.sos = signal.iirfilter(**kwargs)
+        self.sos = None
+        try:
+            with warnings.catch_warnings(), np.errstate(over="raise", invalid="raise", divide="raise"):
+                warnings.simplefilter("error", RuntimeWarning)
+                sos = signal.iirfilter(**kwargs)
+        except (RuntimeWarning, ArithmeticError, np.linalg.LinAlgError) as exc:
+            raise ValueError("Численная ошибка при расчёте БИХ-фильтра.") from exc
+
+        # Each normalized real biquad must have both poles inside the unit circle.
+        a1, a2 = sos[:, 4], sos[:, 5]
+        if (not np.isfinite(sos).all() or np.any(~sos[:, :3].any(axis=1))
+                or np.any(np.abs(a2) >= 1) or np.any(np.abs(a1) >= 1 + a2)):
+            raise ValueError("Некорректные коэффициенты или неустойчивый БИХ-фильтр.")
+        self.sos = sos
 
     def apply(self, signal_obj: SampledSignal) -> SampledSignal:
         if self.sos is None:
             self.design()
-        filtered_data = signal.sosfiltfilt(self.sos, signal_obj.data, axis=0)
+        with np.errstate(over="raise", invalid="raise", divide="raise"):
+            filtered_data = signal.sosfiltfilt(self.sos, signal_obj.data, axis=0)
+        if not np.isfinite(filtered_data).all():
+            raise ValueError("После БИХ-фильтрации получены неконечные значения.")
         new_signal = copy.copy(signal_obj)
         new_signal.data = filtered_data
         return new_signal

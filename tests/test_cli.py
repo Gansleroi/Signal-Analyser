@@ -52,7 +52,7 @@ def test_input_retries(monkeypatch):
 @pytest.mark.parametrize(
     "settings",
     [
-        ["iir", "highpass", 3, 80, "ellip", 1, 40],
+        ["iir", "highpass", 500, 3, 80, "ellip", 1, 40],
         ["fir", "highpass", 3, 0, 100, 40, 100],
         ["fir", "bandstop", 16, 50, 100, "kaiser", 6],
         ["fir", "lowpass", 100000, 32, 90, "invalid", "Hann"],
@@ -94,3 +94,32 @@ def test_interactive_session(settings, tmp_path, monkeypatch):
         assert list(tmp_path.glob("plots/psd*.png"))
     finally:
         plt.close("all")
+
+
+def test_iir_retry_without_invalid_export(monkeypatch):
+    from scipy import signal
+    from signals import ImportSignal
+
+    cli = Cli.__new__(Cli)
+    cli.fs = 44100
+    t = np.arange(132300) / cli.fs
+    source = ImportSignal(np.sin(2 * np.pi * 440 * t), t, cli.fs)
+    answers(monkeypatch, ["y", "iir", "bandpass", 500, 6, 430, 450, "butter", 4, "n"])
+    design = signal.iirfilter
+    orders = []
+
+    def simulate_overflow(**kwargs):
+        orders.append(kwargs["N"])
+        sos = design(**kwargs)
+        if kwargs["N"] == 6:
+            sos[0, 0] = np.nan
+        return sos
+
+    outputs = []
+    monkeypatch.setattr(signal, "iirfilter", simulate_overflow)
+    monkeypatch.setattr(cli, "_analyse_and_plot", lambda obj, desc: outputs.append(obj))
+    monkeypatch.setattr(cli, "_audio_export", lambda signal_obj: outputs.append(signal_obj))
+    cli._handle_filtering(source, "440 Гц")
+    assert orders == [6, 4]
+    assert len(outputs) == 2 and outputs[0] is outputs[1]
+    assert np.isfinite(outputs[0].data).all()

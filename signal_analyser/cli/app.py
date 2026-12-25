@@ -356,11 +356,17 @@ class Cli:
                         break
             else:
                 # The band transformation doubles the effective order.
-                max_order = min(100000, ((len(signal_obj.data) - 1) // 3 - 1) // (2 if band else 1))
+                from signal_analyser.processing.filters import IIRFilter
+
+                length_limit = ((len(signal_obj.data) - 1) // 3 - 1) // (2 if band else 1)
+                max_order = min(IIRFilter.CLI_MAX_ORDER, length_limit)
                 if max_order < 1:
                     print("Сигнал слишком короткий для БИХ-фильтра.")
                     return
-                order = get_int_range(f"Введите порядок БИХ (до {max_order})\n", 1, max_order)
+                if max_order >= 6:
+                    print("Для БИХ начните с порядка 4–6. Высокие порядки могут вызвать переполнение.")
+                order_prompt = f"Введите порядок БИХ (1–{max_order})\n"
+                order = get_int_range(order_prompt, 1, max_order)
 
             upper = nyq - (0.2 if btype in ("bandpass", "bandstop") else 0.1)
             if upper < 0.1:
@@ -400,18 +406,23 @@ class Cli:
                         150.0,
                     )
 
-                from signal_analyser.processing.filters import IIRFilter
-
-                filter = IIRFilter(
-                    n=order,
-                    cut_off1=cut_off1,
-                    cut_off2=cut_off2,
-                    btype=btype,
-                    fs=self.fs,
-                    ftype=ftype,
-                    rp=rp,
-                    rs=rs,
-                )
+                while True:
+                    try:
+                        filter = IIRFilter(
+                            n=order, cut_off1=cut_off1, cut_off2=cut_off2, btype=btype,
+                            fs=self.fs, ftype=ftype, rp=rp, rs=rs,
+                        )
+                        filtered_sig = filter.apply(signal_obj)
+                        break
+                    except (ValueError, ArithmeticError, np.linalg.LinAlgError) as exc:
+                        print(f"Ошибка БИХ-фильтра: {exc}")
+                        if order <= 1:
+                            return
+                        order = get_int_range(
+                            f"Уменьшите порядок (1–{order - 1}, 0 — отмена)\n", 0, order - 1
+                        )
+                        if not order:
+                            return
 
             elif ans_filter == "fir":
                 from signal_analyser.processing.filters import FIRFilter
@@ -465,17 +476,18 @@ class Cli:
                     beta=beta,
                 )
 
+                filtered_sig = filter.apply(signal_obj)
+
             options = ["y", "n"]
             if ans_filter == "fir" and order >= 2:
                 options.append("c")
                 print("Введите c для сравнения АЧХ всех окон.")
             ans_plot = get_choice(f"Построить АЧХ и ФЧХ? [{', '.join(options)}]\n", options)
             if ans_plot != "n":
-                filter.plot(compare=ans_plot == "c")
-
-            print("Применение фильтра...")
-
-            filtered_sig = filter.apply(signal_obj)
+                try:
+                    filter.plot(compare=ans_plot == "c")
+                except (ValueError, ArithmeticError) as exc:
+                    print(f"График фильтра не построен: {exc}")
 
             self._analyse_and_plot(filtered_sig, (description + " После фильтра"))
 
