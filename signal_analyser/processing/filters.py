@@ -22,23 +22,55 @@ class Filter:
         width = f2 - f1
         return max(0.0, f1 - 3 * width), min(nyq, f2 + 3 * width)
 
-    def plot(self, show: bool = True, zoom: bool = True):
+    def response(self, zoom=True):
+        # The reverse pass contributes the complex conjugate of H.
         if self.sos_or_b():
-            w, h = signal.freqz(self.b, worN=65536, fs=self.fs)
+            size = 1 << (max(4096, 8 * self.numtaps) - 1).bit_length()
+            w, h = signal.freqz(self.b, worN=size, fs=self.fs)
+            lo, hi = self.view_range()
+            if zoom and (hi - lo) * 2 * size / self.fs < 256:
+                # Resolve very narrow plots without allocating a huge full FFT.
+                local = np.linspace(lo, hi, 513)
+                values = signal.zoom_fft(self.b, [lo, hi], m=len(local),
+                                         fs=self.fs, endpoint=True)
+                keep = (w < lo) | (w > hi)
+                w = np.concatenate((w[keep], local))
+                h = np.concatenate((h[keep], values))
+                indices = np.argsort(w)
+                w, h = w[indices], h[indices]
         else:
-            w, h = signal.sosfreqz(self.sos, worN=65536, fs=self.fs)
-        mag_db = 20 * np.log10(np.maximum(np.abs(h), 1e-10))
+            grid = np.linspace(0, self.fs / 2, 4097)
+            if zoom:
+                grid = np.union1d(grid, np.linspace(*self.view_range(), 2049))
+            w, h = signal.sosfreqz(self.sos, worN=np.union1d(grid, self.Wn), fs=self.fs)
+        return w, np.abs(h) ** 2
+
+    def plot(self, show: bool = True, zoom: bool = True, compare: bool = False):
+        w, gain = self.response(zoom)
+        mag_db = 20 * np.log10(np.maximum(gain, 1e-10))
 
         fig, (ax_mag, ax_phase) = plt.subplots(
             2, 1, figsize=(12, 6), sharex=True, layout="constrained")
 
-        ax_mag.plot(w, mag_db)
+        ax_mag.plot(w, mag_db, label=getattr(self, "window", self.ftype), linewidth=2)
+        if compare and self.sos_or_b():
+            for window in self.WINDOWS:
+                if window == self.window:
+                    continue
+                other = copy.copy(self)
+                other.window = window
+                other.design()
+                freq, amplitude = other.response(zoom)
+                label = f"kaiser (β={other.beta:g})" if window == "kaiser" else window
+                ax_mag.plot(freq, 20 * np.log10(np.maximum(amplitude, 1e-10)),
+                            label=label, alpha=0.75)
+            ax_mag.legend(ncol=3)
         ax_mag.set_title('АЧХ')
         ax_mag.set_ylabel('Амплитуда (дБ)')
         ax_mag.grid(True)
 
-        ax_phase.plot(w, np.unwrap(np.angle(h)))
-        ax_phase.set_title('ФЧХ')
+        ax_phase.plot(w, np.zeros_like(w))
+        ax_phase.set_title('ФЧХ после двух проходов')
         ax_phase.set_xlabel('Частота (Гц)')
         ax_phase.set_ylabel('Фаза (радианы)')
         ax_phase.grid(True)
@@ -144,17 +176,30 @@ class IIRFilter(Filter):
         if self.sos is None:
             self.design()
         filtered_data = signal.sosfiltfilt(self.sos, signal_obj.data, axis=0)
-        new_signal = copy.deepcopy(signal_obj)
+        new_signal = copy.copy(signal_obj)
         new_signal.data = filtered_data
         return new_signal
 
 
 class FIRFilter(Filter):
+    WINDOWS = ("kaiser", "hann", "hamming", "blackman", "bartlett", "boxcar")
+
+    @staticmethod
+    def estimate_order(fs, width, attenuation, btype):
+        """Estimate Kaiser parameters for the combined stopband attenuation."""
+        taps, beta = signal.kaiserord(attenuation / 2, width / (fs / 2))
+        order = max(2, taps - 1)
+        if btype in ("highpass", "bandstop"):
+            order += order % 2
+        return order, beta
+
      
     def __init__(self,n: int, cut_off1: float,
-                 cut_off2: float, btype: str, fs: float, beta = None) -> None:
+                 cut_off2: float | None, btype: str, fs: float, beta: float | None = None,
+                 window: str = "kaiser") -> None:
         self.numtaps = n + 1
-        self.beta = beta
+        self.window = window
+        self.beta = 8.6 if beta is None else beta
         self.fs = fs
         self.btype = btype
         self.b: np.ndarray | None = None
@@ -184,7 +229,10 @@ class FIRFilter(Filter):
         elif self.btype == 'bandstop':
             desc = f'Режекторный на {self.Wn}'
 
-        return "КИХ фильтр " + desc
+        window = self.window
+        if window == "kaiser":
+            window += f" (β={self.beta})"
+        return f"КИХ-фильтр {desc} Гц, окно {window}"
 
 
     def design(self):
@@ -192,7 +240,7 @@ class FIRFilter(Filter):
         self.b = signal.firwin(numtaps=self.numtaps,
                     cutoff=self.Wn,
                     pass_zero=self.btype,
-                    window=('kaiser', self.beta),
+                    window=("kaiser", self.beta) if self.window == "kaiser" else self.window,
                     fs=self.fs
         )
 
@@ -201,14 +249,22 @@ class FIRFilter(Filter):
         if self.b is None:
             self.design()
 
-        a = 1.0
+        x = signal_obj.data
+        if len(x) <= 3 * self.numtaps:
+            raise ValueError(f"Для фильтра требуется более {3 * self.numtaps} отсчётов")
+        if self.numtaps < 256:
+            filtered_data = signal.filtfilt(self.b, 1.0, x, axis=0)
+        else:
+            # Only order samples on either side affect the retained output.
+            # Odd reflection and two valid convolutions reproduce filtfilt.
+            n = self.numtaps - 1
+            x = np.asarray(x, dtype=np.result_type(x, self.b))
+            padded = np.concatenate((2.0*x[:1] - x[n:0:-1], x,
+                                     2.0*x[-1:] - x[-2:-n-2:-1]))
+            kernel = self.b.reshape((-1,) + (1,) * (x.ndim - 1))
+            forward = signal.oaconvolve(padded, kernel, mode="valid", axes=0)
+            filtered_data = signal.oaconvolve(forward, kernel[::-1], mode="valid", axes=0)
 
-        filtered_data = signal.filtfilt(self.b, a, signal_obj.data, axis=0)
-
-        new_signal = copy.deepcopy(signal_obj)
+        new_signal = copy.copy(signal_obj)
         new_signal.data = filtered_data
-
         return new_signal
-
-
-

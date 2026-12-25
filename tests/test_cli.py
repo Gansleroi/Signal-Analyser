@@ -53,7 +53,9 @@ def test_input_retries(monkeypatch):
     "settings",
     [
         ["iir", "highpass", 3, 80, "ellip", 1, 40],
-        ["fir", "bandstop", 16, 50, 100, 6],
+        ["fir", "highpass", 3, 0, 100, 40, 100],
+        ["fir", "bandstop", 16, 50, 100, "kaiser", 6],
+        ["fir", "lowpass", 100000, 32, 90, "invalid", "Hann"],
     ],
 )
 def test_interactive_session(settings, tmp_path, monkeypatch):
@@ -79,7 +81,7 @@ def test_interactive_session(settings, tmp_path, monkeypatch):
             "y",
             "y",
             *settings,
-            "y",
+            "c" if settings[1] == "lowpass" else "y",
             "n",
             "n",
         ],

@@ -183,3 +183,75 @@ def test_live_special_sources(spec):
     data = signal.generate(t)
     np.testing.assert_array_equal(signal.t, t)
     assert str(signal) and np.isfinite(data).all()
+
+
+@pytest.mark.parametrize("window", ["kaiser", "hann", "hamming", "blackman", "bartlett", "boxcar"])
+def test_fir_window(window):
+    from scipy.signal import firwin
+    from signal_analyser import FIRFilter
+
+    filt = FIRFilter(32, 100, None, "lowpass", 1024, beta=6, window=window)
+    expected = ("kaiser", 6) if window == "kaiser" else window
+    np.testing.assert_allclose(filt.b, firwin(33, 100, fs=1024, window=expected))
+    assert window in str(filt)
+
+
+@pytest.mark.parametrize("order", [255, 512])
+@pytest.mark.parametrize("shape", [(4096,), (4096, 2)])
+def test_fft_fir_matches_filtfilt(order, shape):
+    from scipy.signal import filtfilt
+    from signal_analyser import FIRFilter
+
+    x = np.random.default_rng(42).normal(size=shape)
+    source = samples(x.copy())
+    filt = FIRFilter(order, 90, 160, "bandpass", 1024, window="hann")
+    result = filt.apply(source)
+    np.testing.assert_array_equal(source.data, x)
+    np.testing.assert_allclose(result.data, filtfilt(filt.b, 1, x, axis=0), atol=1e-12)
+    assert not np.shares_memory(result.data, source.data)
+    with pytest.raises(ValueError):
+        filt.apply(samples(x[:3 * (order + 1)]))
+
+
+@pytest.mark.parametrize("family", ["fir", "iir"])
+def test_response_matches_filtered_tone(family):
+    from signal_analyser import FIRFilter, IIRFilter
+
+    if family == "fir":
+        filt = FIRFilter(64, 128, None, "lowpass", 1024)
+    else:
+        filt = IIRFilter(4, 128, "lowpass", 1024, "butter")
+    freq, gain = filt.response()
+    x = np.cos(2 * np.pi * 128 * np.arange(4096) / 1024)
+    y = filt.apply(samples(x)).data
+    np.testing.assert_allclose(y[512:-512], x[512:-512] * gain[freq == 128], atol=1e-10)
+
+
+def test_kaiser_estimate_and_comparison(tmp_path, monkeypatch):
+    from signal_analyser import FIRFilter
+    import matplotlib.pyplot as plt
+
+    monkeypatch.chdir(tmp_path)
+    order, beta = FIRFilter.estimate_order(1024, 40, 100, "highpass")
+    assert order % 2 == 0
+    filt = FIRFilter(order, 200, None, "highpass", 1024, beta=beta)
+    w, gain = filt.response()
+    assert np.max(gain[w < 180]) < 10 ** (-97 / 20)
+    before = filt.b.copy()
+    fig = filt.plot(show=False, compare=True)
+    assert len(fig.axes[0].lines) == 6
+    assert not np.any(fig.axes[1].lines[0].get_ydata())
+    np.testing.assert_array_equal(before, filt.b)
+    plt.close(fig)
+
+
+def test_narrow_fir_plot_grid():
+    from scipy.signal import freqz
+    from signal_analyser import FIRFilter
+
+    filt = FIRFilter(64, 420, 425, "bandpass", 44100)
+    w, gain = filt.response()
+    assert np.all(np.diff(w) > 0)
+    assert np.count_nonzero((w >= 420) & (w <= 425)) > 50
+    _, h = freqz(filt.b, worN=w, fs=filt.fs)
+    np.testing.assert_allclose(gain, abs(h)**2, atol=1e-12)

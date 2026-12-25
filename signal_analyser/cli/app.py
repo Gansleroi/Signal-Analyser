@@ -338,18 +338,29 @@ class Cli:
                 ["lowpass", "highpass", "bandpass", "bandstop"],
             )
 
-            order = 0
-
-            if ans_filter == "fir" and btype in ("highpass", "bandstop"):
-                order = get_int_even(
-                    "Введите порядок фильтра\n",
-                    "Для такого типа фильтра порядок должен быть чётным!",
-                    2,
-                    100000,
-                )
-
+            band = btype in ("bandpass", "bandstop")
+            if ans_filter == "fir":
+                # filtfilt requires more than 3 * (order + 1) samples.
+                max_order = min(100000, (len(signal_obj.data) - 1) // 3 - 1)
+                if max_order < (2 if btype in ("highpass", "bandstop") else 1):
+                    print("Сигнал слишком короткий для этого КИХ-фильтра.")
+                    return
+                while True:
+                    order = get_int_range(
+                        f"Введите порядок КИХ (1–{max_order}, 0 — авторасчёт Кайзера)\n",
+                        0, max_order,
+                    )
+                    if btype in ("highpass", "bandstop") and order % 2:
+                        print("Для такого типа фильтра порядок должен быть чётным!")
+                    else:
+                        break
             else:
-                order = get_int_range("Введите порядок фильтра\n", 1, 100000)
+                # The band transformation doubles the effective order.
+                max_order = min(100000, ((len(signal_obj.data) - 1) // 3 - 1) // (2 if band else 1))
+                if max_order < 1:
+                    print("Сигнал слишком короткий для БИХ-фильтра.")
+                    return
+                order = get_int_range(f"Введите порядок БИХ (до {max_order})\n", 1, max_order)
 
             upper = nyq - (0.2 if btype in ("bandpass", "bandstop") else 0.1)
             if upper < 0.1:
@@ -405,13 +416,44 @@ class Cli:
             elif ans_filter == "fir":
                 from signal_analyser.processing.filters import FIRFilter
 
-                beta = get_float_range(
-                    "Параметр формы окна Кайзера (beta)"
-                    "Чем больше beta, тем ниже боковые лепестки и лучше подавление,"
-                    " но шире переходная полоса.",
-                    0,
-                    20,
-                )
+                beta = None
+                if order == 0:
+                    window = "kaiser"
+                    max_width = 2 * min(cut_off1, nyq - (cut_off2 or cut_off1))
+                    if band:
+                        max_width = min(max_width, cut_off2 - cut_off1)
+                    while True:
+                        width = get_float_positive(
+                            f"Ширина переходной полосы, Гц (меньше {max_width:g})\n"
+                        )
+                        if width >= max_width:
+                            print("Переходные полосы должны помещаться между 0 и fs/2.")
+                            continue
+                        attenuation = get_float_range(
+                            "Желаемое подавление после двух проходов (20–200 дБ)\n", 20, 200
+                        )
+                        order, beta = FIRFilter.estimate_order(self.fs, width, attenuation, btype)
+                        if order <= max_order:
+                            break
+                        print(f"Расчётный порядок {order} превышает {max_order}. "
+                              "Увеличьте ширину полосы или уменьшите подавление.")
+                        if get_choice("Повторить расчёт? [y / n]\n", ["y", "n"]) == "n":
+                            return
+                    print(f"Оценка Кайзера: порядок {order}, beta = {beta:.3f}")
+                else:
+                    windows = list(FIRFilter.WINDOWS)
+                    if order == 1:
+                        windows = ["kaiser", "hamming", "boxcar"]
+                    window = get_choice(
+                        f"Выберите окно КИХ-фильтра ({', '.join(windows)}):\n", windows
+                    )
+                if window == "kaiser" and beta is None:
+                    beta = get_float_range(
+                        "Введите beta окна Кайзера (0–20). Чем больше beta, "
+                        "тем ниже боковые лепестки и шире переходная полоса.\n",
+                        0,
+                        20,
+                    )
 
                 filter = FIRFilter(
                     n=order,
@@ -419,16 +461,18 @@ class Cli:
                     cut_off2=cut_off2,
                     btype=btype,
                     fs=self.fs,
+                    window=window,
                     beta=beta,
                 )
 
-            del ans_filter
+            options = ["y", "n"]
+            if ans_filter == "fir" and order >= 2:
+                options.append("c")
+                print("Введите c для сравнения АЧХ всех окон.")
+            ans_plot = get_choice(f"Построить АЧХ и ФЧХ? [{', '.join(options)}]\n", options)
+            if ans_plot != "n":
+                filter.plot(compare=ans_plot == "c")
 
-            ans_plot = get_choice("Построть АЧХ фильтра? [y / n]\n", ["y", "n"])
-            if ans_plot == "y":
-                filter.plot()
-
-            del ans_plot
             print("Применение фильтра...")
 
             filtered_sig = filter.apply(signal_obj)
